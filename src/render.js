@@ -2,7 +2,8 @@
 // shadows, fills, soft edges, private visibility and extra text styling.
 import { MODULE, ownsShape, isPrivateHidden, docLine, drawLine, softness, blurStrength } from "./core.js";
 import { cardData, scheduleRender } from "./board.js";
-import { layerHides } from "./layers.js";
+import { fitMarks } from "./geometry.js";
+import { layerHides, layerBlocksEdit } from "./layers.js";
 
 export function registerDrawingClass() {
   const Base = CONFIG.Drawing.objectClass;
@@ -12,15 +13,29 @@ export function registerDrawingClass() {
       return !isPrivateHidden(this.document) && !layerHides(this.document) && super.isVisible;
     }
 
+    // Core's Select tool: a locked layer's drawings can't be selected, dragged or configured.
+    _canControl(user, event) {
+      return !layerBlocksEdit(this.document) && super._canControl(user, event);
+    }
+
+    _canHUD(user, event) {
+      return !layerBlocksEdit(this.document) && super._canHUD(user, event);
+    }
+
+    _canConfigure(user, event) {
+      return !layerBlocksEdit(this.document) && super._canConfigure(user, event);
+    }
+
     _refreshShape() {
       const doc = this.document;
       const f = doc.flags[MODULE] ?? {};
+      const marks = f.erase?.length ? fitMarks(f.erase, doc.shape) : null;
       // Every polyline goes through drawLine: core uses butt caps and miter joins, so even
       // the default round tip would come out square-ended.
       if (!ownsShape(doc)) {
-        this.shape.filters = null;
+        setSoftness(this.shape, null);
         super._refreshShape();
-        return applyEraseMask(this.shape, f.erase); // core-drawn polylines can carry erase marks too
+        return applyEraseMask(this.shape, marks); // core-drawn polylines can carry erase marks too
       }
 
       drawLine(this.shape, {
@@ -30,8 +45,8 @@ export function registerDrawingClass() {
         fill: doc.fillType ? { color: doc.fillColor, alpha: doc.fillAlpha } : null,
         ...f
       }, docLine(doc, 0, 0));
-      this.shape.filters = softness(f.hardness, doc.strokeWidth);
-      applyEraseMask(this.shape, f.erase);
+      setSoftness(this.shape, f.hardness, doc.strokeWidth);
+      applyEraseMask(this.shape, marks);
     }
 
     _getTextStyle() {
@@ -49,6 +64,16 @@ export function registerDrawingClass() {
       this.renderFlags.set({ refreshState: true, refreshShape: true, refreshText: Boolean(this.text) });
     }
   };
+}
+
+// Reuses the shape's BlurFilter across refreshes instead of allocating a new one on every reshape.
+function setSoftness(g, hardness, width) {
+  const old = g.filters?.[0];
+  if (old instanceof PIXI.BlurFilter) {
+    if (hardness != null && hardness < 100) return void (old.blur = blurStrength(hardness, width)); // same rule as softness()
+    old.destroy();
+  }
+  g.filters = softness(hardness, width);
 }
 
 const CLIPPER_SCALE = 10; // Clipper works in integers; 0.1px precision

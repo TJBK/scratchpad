@@ -1,7 +1,7 @@
 // Uses an inline <textarea> over the canvas so Enter makes real line breaks.
 // Ctrl+Enter or clicking elsewhere commits; Escape cancels.
 
-import { MODULE, setting, penColor, canEdit, inBounds, docBounds, pushUndo, t } from "../core.js";
+import { MODULE, setting, penColor, canEdit, inBounds, docBounds, pushUndo, trackSave, t } from "../core.js";
 import { isLightColor } from "../sanitize.js";
 
 const CHAR_WIDTH_RATIO = 0.65;
@@ -24,7 +24,9 @@ export default {
     pressedAt = null;
     if (!point) return;
     if (editor) return commit();
-    const doc = canvas.scene.drawings.find(d => d.text && canEdit(d) && !d.rotation && inBounds(point, docBounds(d)));
+    // Topmost first, like select's findDrawingAt, so overlapping text opens the one on top.
+    const doc = canvas.scene.drawings.filter(d => d.text && canEdit(d) && !d.rotation && inBounds(point, docBounds(d)))
+      .sort((a, b) => (b.elevation - a.elevation) || (b.sort - a.sort))[0];
     openEditor(doc ? [doc.x, doc.y] : point, doc);
   },
   cancel() {
@@ -79,12 +81,13 @@ function resizeTextarea(el, scaledSize) {
   el.style.height = `${Math.ceil(lines.length * scaledSize * LINE_HEIGHT_RATIO + 8)}px`;
 }
 
-function openEditor(at, doc) {
-  const fontSize = doc?.fontSize ?? setting("textSize");
-  const color = doc ? doc._source.textColor : penColor();
+// `draft` is an earlier editor whose text could not be saved.
+function openEditor(at, doc, draft) {
+  const fontSize = draft?.fontSize ?? doc?.fontSize ?? setting("textSize");
+  const color = draft ? draft.color : doc ? doc._source.textColor : penColor();
   const el = document.createElement("textarea");
   el.id = "scratchpad-text";
-  el.value = doc?.text ?? "";
+  el.value = draft?.el.value ?? doc?.text ?? "";
   el.style.color = color;
   el.style.background = editorBackground(color);
   el.setAttribute("aria-label", t("TextTool"));
@@ -100,7 +103,9 @@ function openEditor(at, doc) {
   });
 
   const f = doc?.flags[MODULE] ?? {};
-  const textStyle = doc
+  const textStyle = draft
+    ? { font: draft.font, bold: draft.bold, italic: draft.italic, align: draft.align }
+    : doc
     ? { font: doc.fontFamily, bold: f.bold, italic: f.italic, align: f.align }
     : { font: setting("font"), bold: setting("bold"), italic: setting("italic"), align: setting("align") };
   applyEditorFont(el, textStyle);
@@ -139,13 +144,32 @@ function measureTextShape(text, fontSize, { font, bold, italic } = {}) {
   };
 }
 
-async function commit() {
+// Any drawing can carry a label. One with a line or fill of its own is more than its text, so it keeps its shape.
+const hasVisibleShape = doc => (doc.strokeWidth > 0 && doc.strokeAlpha > 0) || (Boolean(doc.fillType) && doc.fillAlpha > 0);
+
+const commit = () => trackSave(saveText());
+
+async function saveText() {
   if (!editor) return;
-  const { el, at, doc, scene, fontSize, color } = editor;
-  const style = editor;
+  const draft = editor;
+  cancel();
+  // Refused or failed: put the text back in front of its author instead of losing it.
+  const reopen = () => {
+    if (!editor && canvas.scene === draft.scene) openEditor(draft.at, draft.doc, draft);
+  };
+  try {
+    if (await writeText(draft) === false) reopen();
+  } catch (err) {
+    reopen();
+    throw err;
+  }
+}
+
+// Resolves to false if a hook refused the new drawing.
+async function writeText(style) {
+  const { el, at, doc, scene, fontSize, color } = style;
   const fontFamily = style.font || CONFIG.defaultFontFamily;
   const flags = textFlags(style);
-  cancel();
 
   const text = el.value.replace(/\s+$/, "");
   const shape = measureTextShape(text, fontSize, style);
@@ -156,7 +180,8 @@ async function commit() {
     const sameStyle = fontFamily === doc.fontFamily && Object.keys(flags).every(k => flags[k] === prevFlags[k]);
     if (text === doc.text && color === doc._source.textColor && fontSize === doc.fontSize && sameStyle) return;
 
-    if (!text) {
+    const isLabel = hasVisibleShape(doc);
+    if (!text && !isLabel) {
       const deleted = [doc.toObject()];
       await doc.delete();
       return pushUndo({ scene: scene.id, deleted });
@@ -169,9 +194,9 @@ async function commit() {
       fontSize: doc.fontSize,
       fontFamily: doc.fontFamily,
       [`flags.${MODULE}`]: prevFlags,
-      shape: doc.toObject().shape
+      ...(!isLabel && { shape: doc.toObject().shape })
     };
-    await doc.update({ text, textColor: color, fontSize, fontFamily, [`flags.${MODULE}`]: flags, shape });
+    await doc.update({ text, textColor: color, fontSize, fontFamily, [`flags.${MODULE}`]: flags, ...(!isLabel && { shape }) });
     return pushUndo({ scene: scene.id, updated: [prev] });
   }
 
@@ -190,5 +215,6 @@ async function commit() {
     fillType: CONST.DRAWING_FILL_TYPES.NONE,
     flags: { [MODULE]: { ...flags, ...(setting("private") && { private: true }) } }
   }]);
-  if (created) pushUndo({ scene: scene.id, created: [created.id] });
+  if (!created) return false;
+  pushUndo({ scene: scene.id, created: [created.id] });
 }

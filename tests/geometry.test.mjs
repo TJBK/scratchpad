@@ -4,7 +4,7 @@ import {
   eraseCircle, erasePath, simplify, chaikin, bounds,
   dashSegments, getDashPattern, distanceToPolyline, pointInPolygon, polylineHitsPolygon,
   snapAngle, snapSquare, rectShape, ellipseShape, arrowShape, polyShape, nearestValues, resample, rotateAbout,
-  shiftMarks
+  shiftMarks, fitMarks, inkErased
 } from "../src/geometry.js";
 
 test("shiftMarks moves erase marks to a new origin and drops ones that miss", () => {
@@ -175,4 +175,47 @@ test("closed shapes end exactly on their first point, so their fill is kept", ()
   }
   assert.equal(ellipseShape([0, 0], [10, 10], 36).length, 37);
   assert.equal(polyShape([0, 0], [10, 10], 5, 0.45).length, 11);
+});
+
+test("shiftMarks keeps a straight sweep whose segment crosses the box with both ends outside", () => {
+  const box = { minX: 0, minY: 0, maxX: 120, maxY: 20 };
+  assert.deepEqual(shiftMarks([{ r: 5, p: [-100, 10, 300, 10] }], 0, 0, box), [{ r: 5, p: [-100, 10, 300, 10] }]);
+  // A segment passing beside the box (beyond its radius) still misses.
+  assert.deepEqual(shiftMarks([{ r: 5, p: [-100, 40, 300, 40] }], 0, 0, box), []);
+});
+
+test("dashSegments stays bounded on huge or non-finite lengths (remote socket input)", () => {
+  const started = Date.now();
+  assert.deepEqual(dashSegments([[0, 0], [1e100, 0]], 6, 4), [[[0, 0], [1e100, 0]]]);
+  assert.deepEqual(dashSegments([[0, 0], [Infinity, 0]], 6, 4), [[[0, 0], [Infinity, 0]]]);
+  assert.equal(dashSegments([[0, 0], [1e9, 0]], 6, 4).length, 1);
+  assert.ok(Date.now() - started < 1000);
+  // Ordinary strokes are still dashed.
+  assert.equal(dashSegments([[0, 0], [100, 0]], 6, 4).length, 10);
+});
+
+test("resample caps its output on huge or non-finite lengths", () => {
+  assert.ok(resample([[0, 0], [1e12, 0]], 1).length <= 100002);
+  assert.equal(resample([[0, 0], [Infinity, 0]], 1).length, 2);
+  assert.equal(resample([[0, 0], [10, 0]], 1).length, 12);
+});
+
+test("fitMarks scales marks with a resized drawing and leaves unsized ones alone", () => {
+  const mark = { r: 10, p: [50, 20], s: [100, 40] };
+  assert.deepEqual(fitMarks([mark], { width: 200, height: 80 }), [{ r: 20, p: [100, 40], s: [200, 80] }]);
+  assert.deepEqual(fitMarks([{ r: 10, p: [50, 20] }], { width: 200, height: 80 }), [{ r: 10, p: [50, 20], s: [200, 80] }]);
+  // A flat line's height is padding (1) or 0: never a size to scale from.
+  assert.deepEqual(fitMarks([{ r: 10, p: [50, 5], s: [100, 1] }], { width: 100, height: 0 })[0].p, [50, 5]);
+  assert.deepEqual(fitMarks(undefined, { width: 1, height: 1 }), []);
+});
+
+test("inkErased only when marks cover the whole width and length", () => {
+  const line = [[0, 0], [100, 0]];
+  const sweep = y => ({ r: 12, p: [-30, y, 130, y] });
+  const sweeps = [sweep(-18), sweep(0), sweep(18)];
+  assert.equal(inkErased(line, 20, sweeps), true);
+  assert.equal(inkErased(line, 20, sweeps.slice(0, 2)), false);
+  assert.equal(inkErased(line, 20, [{ r: 12, p: [-30, 0, 50, 0] }]), false);
+  assert.equal(inkErased(line, 20, []), false);
+  assert.equal(inkErased([[0, 0], [1, 0]], 5, [{ r: 20, p: [0, 0] }]), true); // a single tap
 });

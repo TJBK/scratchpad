@@ -1,6 +1,6 @@
 // Simple per-scene drawing layers. The ordered layer list (bottom first) lives in scene flags;
 // each Drawing stores its layer id in flags.scratchpad.layer, and layer order maps onto Drawing `sort`.
-import { MODULE, t, setting, pushUndo } from "./core.js";
+import { MODULE, t, setting, pushUndo, trackSave } from "./core.js";
 
 export const SORT_BAND = 100000; // sort range reserved for each layer
 const BASE_ID = "base";
@@ -52,7 +52,48 @@ async function setActiveLayer(id) {
   renderLayersPanel();
 }
 
-const bandSort = (index, sort) => index * SORT_BAND + (((sort % SORT_BAND) + SORT_BAND) % SORT_BAND);
+// Layers above the bottom one fill from the middle of their band, leaving room to send drawings to the back.
+const bandStart = index => index * SORT_BAND + (index ? SORT_BAND / 2 : 0);
+// Nothing lies below the bottom layer, so its sorts may go negative.
+const inBand = (sort, index) => (index === 0 || sort >= index * SORT_BAND) && sort < (index + 1) * SORT_BAND;
+const bySort = (a, b) => a.sort - b.sort;
+
+// Updates that move drawings to the front or back of their own layer. Core would use the whole scene,
+// putting them above or below other layers.
+export function sortWithinLayer(scene, docs, front) {
+  const layers = getLayers(scene);
+  const updates = [];
+  layers.forEach(({ id }, index) => {
+    const moving = docs.filter(d => layerIdOf(d, layers) === id).sort(bySort);
+    const rest = scene.drawings.filter(d => layerIdOf(d, layers) === id && !moving.includes(d)).sort(bySort);
+    if (!moving.length || !rest.length) return;
+    if (moving.every(front ? d => d.sort > rest.at(-1).sort : d => d.sort < rest[0].sort)) return;
+    let start = front ? rest.at(-1).sort + 1 : rest[0].sort - moving.length;
+    let changed = moving;
+    if (!inBand(start, index)) {
+      // No room below: renumber the layer.
+      // shortcut: a player who doesn't own all of it is refused by the server; a GM doing it once makes room for good.
+      start = bandStart(index) + 1;
+      changed = [...moving, ...rest];
+    }
+    updates.push(...changed.map((d, i) => ({ _id: d.id, sort: start + i })));
+  });
+  return updates;
+}
+
+export function registerDrawingsLayer() {
+  const config = CONFIG.Canvas.layers.drawings;
+  config.layerClass = class ScratchpadDrawingsLayer extends config.layerClass {
+    // Returns false when there is nothing to move: v14's HUD then tries the other direction.
+    _sendToBackOrBringToFront(front) {
+      const docs = this.controlled.map(d => d.document).filter(d => !d.locked);
+      const updates = sortWithinLayer(canvas.scene, docs, front);
+      if (!updates.length) return false;
+      canvas.scene.updateEmbeddedDocuments("Drawing", updates);
+      return true;
+    }
+  };
+}
 
 export function registerLayerHooks() {
   // Every new drawing (any tool, including Foundry's own) lands in the active layer, on top of that layer.
@@ -60,22 +101,32 @@ export function registerLayerHooks() {
     if (userId !== game.user.id || !doc.parent) return;
     const layers = getLayers(doc.parent);
     const given = layers.some(l => l.id === data.flags?.[MODULE]?.layer);
+    // An undo (ours or core's) of a drawing that never had a layer: it was on the bottom one, not the active one.
+    const unfiled = (options.scratchpadRestore || options.isUndo) && !data.flags?.[MODULE]?.layer;
     // No layer to draw on: refuse, rather than save a stroke its author cannot see or edit.
     // Data that names its layer (undo, eraser pieces) is restoring a drawing and always goes through.
-    if (!given && !layers.some(isUsable)) {
+    if (!given && !unfiled && !layers.some(isUsable)) {
       ui.notifications.warn(t("LayerNoneUsable"));
       return false;
     }
-    const id = given ? data.flags[MODULE].layer : activeLayer(doc.parent);
+    const id = given ? data.flags[MODULE].layer : unfiled ? layers[0].id : activeLayer(doc.parent);
     const index = layers.findIndex(l => l.id === id);
-    const inBand = s => Math.floor(s / SORT_BAND) === index;
-    const top = doc.parent.drawings.reduce((m, d) => (inBand(d.sort) ? Math.max(m, d.sort) : m), index * SORT_BAND);
-    doc.updateSource({ [`flags.${MODULE}.layer`]: id, sort: inBand(data.sort ?? -1) ? data.sort : top + 1 });
+    const top = doc.parent.drawings.reduce((m, d) => (inBand(d.sort, index) ? Math.max(m, d.sort) : m), bandStart(index));
+    const keepSort = data.sort !== undefined && inBand(data.sort, index);
+    doc.updateSource({ [`flags.${MODULE}.layer`]: id, sort: keepSort ? data.sort : top + 1 });
+    // v14: a drawing without levels shows on all of them. New ones belong to the level being drawn on.
+    if (!given && !unfiled && !data.levels?.length && doc.parent === canvas.scene && doc.parent.levels?.size > 1) {
+      doc.updateSource({ levels: [canvas.level.id] });
+    }
   });
 
   Hooks.on("updateScene", (scene, changes) => {
     if (scene !== canvas.scene || !foundry.utils.hasProperty(changes, `flags.${MODULE}.layers`)) return;
-    for (const drawing of canvas.drawings.placeables) drawing.renderFlags.set({ refreshState: true });
+    for (const drawing of canvas.drawings.placeables) {
+      // Still selected in core's Select tool, it could be moved or deleted there despite the lock.
+      if (drawing.controlled && layerBlocksEdit(drawing.document)) drawing.release();
+      drawing.renderFlags.set({ refreshState: true });
+    }
     Hooks.callAll(`${MODULE}.layersChanged`);
     renderLayersPanel();
   });
@@ -84,17 +135,47 @@ export function registerLayerHooks() {
 }
 
 // GM only: save the layer list; with resort, rewrite every drawing's sort so layer order holds.
-async function saveLayers(layers, { resort = false, moves = {} } = {}) {
+export async function saveLayers(layers, { resort = false, moves = {} } = {}) {
   const scene = canvas.scene;
+  // Membership is resolved against the old list: an unflagged drawing defaults to the old bottom layer.
+  const old = getLayers(scene);
+  // Move a deleted layer's drawings before its definition goes: until then they would fall back to the
+  // bottom layer, which players may see even when the deleted layer was GM-only or hidden.
+  const moved = scene.drawings.filter(doc => moves[layerIdOf(doc, old)])
+    .map(doc => ({ _id: doc.id, [`flags.${MODULE}.layer`]: moves[layerIdOf(doc, old)] }));
+  if (moved.length) {
+    await scene.updateEmbeddedDocuments("Drawing", moved);
+    // A preUpdate hook can veto a move without rejecting the request: keep the layer then.
+    const refused = ({ _id }) => {
+      const doc = scene.drawings.get(_id);
+      return doc && moves[layerIdOf(doc, old)];
+    };
+    if (moved.some(refused)) {
+      throw new Error("Scratchpad: a drawing could not be moved, so its layer was not deleted");
+    }
+  }
+  const current = new Map(resort ? scene.drawings.map(doc => [doc.id, { id: layerIdOf(doc, old), flag: doc.getFlag(MODULE, "layer") }]) : []);
   await scene.update({ [`flags.${MODULE}.layers`]: layers });
   if (!resort) return;
   const index = new Map(layers.map((l, i) => [l.id, i]));
-  const updates = [];
+  const members = layers.map(() => []);
   for (const doc of scene.drawings) {
-    const id = moves[doc.getFlag(MODULE, "layer")] ?? layerIdOf(doc, layers);
-    const sort = bandSort(index.get(id), doc.sort);
-    if (sort !== doc.sort || id !== doc.getFlag(MODULE, "layer")) updates.push({ _id: doc.id, sort, [`flags.${MODULE}.layer`]: id });
+    const before = current.get(doc.id);
+    const flag = doc.getFlag(MODULE, "layer");
+    // A drawing moved to another layer while the scene update was pending keeps that move.
+    const was = before && flag === before.flag ? before.id : flag;
+    const id = moves[was] ?? (index.has(was) ? was : layerIdOf(doc, layers));
+    members[index.get(id)].push(doc);
   }
+  const updates = [];
+  members.forEach((docs, i) => {
+    // Renumbered in their current order, unless they already lie in this layer's band.
+    const fits = docs.every(doc => inBand(doc.sort, i));
+    docs.sort(bySort).forEach((doc, n) => {
+      const sort = fits ? doc.sort : bandStart(i) + 1 + n;
+      if (sort !== doc.sort || layers[i].id !== doc.getFlag(MODULE, "layer")) updates.push({ _id: doc.id, sort, [`flags.${MODULE}.layer`]: layers[i].id });
+    });
+  });
   if (updates.length) await scene.updateEmbeddedDocuments("Drawing", updates);
 }
 
@@ -105,7 +186,7 @@ export async function moveToLayer(docs, layerId) {
   const layers = getLayers(scene);
   const index = layers.findIndex(l => l.id === layerId);
   if (index < 0) return;
-  let top = scene.drawings.reduce((m, d) => (layerIdOf(d, layers) === layerId ? Math.max(m, d.sort) : m), index * SORT_BAND);
+  let top = scene.drawings.reduce((m, d) => (layerIdOf(d, layers) === layerId ? Math.max(m, d.sort) : m), bandStart(index));
   const key = `flags.${MODULE}.layer`;
   const prev = docs.map(d => ({ _id: d.id, sort: d.sort, [key]: layerIdOf(d, layers) }));
   await scene.updateEmbeddedDocuments("Drawing", docs.map(d => ({ _id: d.id, sort: ++top, [key]: layerId })));
@@ -154,6 +235,7 @@ export function showLayerBadge(show) {
   if (!badge) return;
   badge.hidden = !show;
   if (!show) panel.hidden = true;
+  lastBadgeHTML = ""; // re-place it: the palette it avoids may have moved since
   renderLayersPanel();
 }
 
@@ -179,13 +261,17 @@ export function placeOnRight() {
   panel.style.top = `${badge.getBoundingClientRect().bottom + 6}px`;
 }
 
+let lastBadgeHTML = "";
+
 function renderBadge() {
   if (!badge || badge.hidden || !canvas.scene) return;
   const id = activeLayer();
   const layer = getLayers().find(l => l.id === id);
-  badge.innerHTML = `<i class="fa-solid fa-layer-group" aria-hidden="true"></i>
-    <span>${t("Layer")}: <strong>${esc(layer?.name ?? "")}</strong></span>
+  const html = `<i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+    <span>${t("Layer")}: <strong>${esc(layer && (game.user.isGM || !hiddenForMe(layer)) ? layer.name : "")}</strong></span>
     <i class="fa-solid ${panel.hidden ? "fa-chevron-down" : "fa-chevron-up"}" aria-hidden="true"></i>`;
+  if (html === lastBadgeHTML) return;
+  badge.innerHTML = lastBadgeHTML = html;
   badge.setAttribute("aria-expanded", String(!panel.hidden));
   placeOnRight();
 }
@@ -243,8 +329,11 @@ async function onPanelClick(event) {
   const btn = event.target.closest("[data-act]");
   if (!btn) return;
   const act = btn.dataset.act;
-  if (act === "close") return toggleLayersPanel(false);
-  if (act === "move") return moveToLayer(moveSelection?.() ?? [], activeLayer());
+  if (act === "close") {
+    toggleLayersPanel(false);
+    return badge.focus(); // like Escape; the button that had focus is gone
+  }
+  if (act === "move") return trackSave(moveToLayer(moveSelection?.() ?? [], activeLayer()));
 
   const layers = foundry.utils.deepClone(getLayers());
   if (act === "add") {
