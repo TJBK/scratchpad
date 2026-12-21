@@ -114,6 +114,10 @@ export function registerLayerHooks() {
     const top = doc.parent.drawings.reduce((m, d) => (inBand(d.sort, index) ? Math.max(m, d.sort) : m), bandStart(index));
     const keepSort = data.sort !== undefined && inBand(data.sort, index);
     doc.updateSource({ [`flags.${MODULE}.layer`]: id, sort: keepSort ? data.sort : top + 1 });
+    // v14: a drawing without levels shows on all of them. New ones belong to the level being drawn on.
+    if (!given && !unfiled && !data.levels?.length && doc.parent === canvas.scene && doc.parent.levels?.size > 1) {
+      doc.updateSource({ levels: [canvas.level.id] });
+    }
   });
 
   Hooks.on("updateScene", (scene, changes) => {

@@ -42,7 +42,7 @@ export default {
     };
 
     drawLine(view.preview, style, [point]);
-    emitStrokeEvent({ t: "start", style, p: point });
+    emitStrokeEvent({ t: "start", style, p: point, level: canvas.level?.id });
   },
 
   move(point, event) {
@@ -148,7 +148,9 @@ export function onSocket(message, senderId) {
 
   // Messages come from other clients: bound the width and point count, and drop non-numeric points.
   if (message.t === "start" && message.style && isPoint(message.p)) {
-    existing?.graphics.destroy();
+    if (existing) dropRemoteStroke(senderId);
+    // v14: the stroke will be saved on its author's level, so don't preview it on another one.
+    if (message.level && canvas.level && message.level !== canvas.level.id) return;
     const graphics = view.remoteLayer.addChild(new PIXI.Graphics());
     const width = Math.min(MAX_REMOTE_WIDTH, Math.max(1, Number(message.style.width) || 1));
     const style = { ...message.style, width, pressure: null, fill: null };

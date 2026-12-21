@@ -239,6 +239,18 @@ export function trackSave(work) {
   return work;
 }
 
+// When another user last edited each drawing, counted in edits. Undoing a creation or an erase deletes
+// drawings, which must not take someone else's work with it. One's own edits don't count.
+const othersEdits = new Map();
+let editCount = 0;
+export function noteEdit(doc, changes, userId) {
+  if (userId === game.user.id) return;
+  // A GM reordering or deleting layers rewrites these on every drawing.
+  const { _id, sort, flags, ...rest } = changes;
+  const own = Object.keys(flags?.[MODULE] ?? {}).some(key => key !== "layer");
+  if (own || Object.keys(rest).length) othersEdits.set(doc.id, ++editCount);
+}
+
 // The current values of what `change` sets, down to the sub-keys it names (`flags.scratchpad`, `shape`).
 function currentValues(doc, change) {
   const values = {};
@@ -265,7 +277,7 @@ function updatedState(scene, updated) {
 export function pushUndo({ scene, created = [], deleted = [], updated = [], tiles, background }) {
   historyGeneration.set(scene, (historyGeneration.get(scene) ?? 0) + 1);
   const after = updatedState(game.scenes.get(scene), updated);
-  undoStack.push({ scene, created, deleted, updated, after, tiles, background });
+  undoStack.push({ scene, created, deleted, updated, after, editCount, tiles, background });
   if (undoStack.length > UNDO_LIMIT) undoStack.shift();
   // A new action only invalidates redo on its own scene.
   for (let i = redoStack.length - 1; i >= 0; i--) if (redoStack[i].scene === scene) redoStack.splice(i, 1);
@@ -309,6 +321,9 @@ async function swapBackground(scene, { level, src }) {
 async function applyHistory(op, reverseStack, generation) {
   const scene = game.scenes.get(op.scene);
   if (!scene) return;
+  if (op.created.some(id => othersEdits.get(id) > op.editCount)) {
+    throw new Error("Scratchpad: someone else edited a drawing this step would delete");
+  }
   // Leave alone drawings whose same properties were changed since, usually by another user.
   const updated = op.updated.filter(change => {
     const doc = scene.drawings.get(change._id);
@@ -340,6 +355,7 @@ async function applyHistory(op, reverseStack, generation) {
   if (op.background) reverse.background = backgroundFirst ? background : await swapBackground(scene, op.background);
 
   reverse.after = updatedState(scene, reverse.updated);
+  reverse.editCount = editCount;
 
   // A new action may invalidate this undo's redo branch while its document requests are pending.
   if (reverseStack === redoStack && historyGeneration.get(op.scene) !== generation) return;

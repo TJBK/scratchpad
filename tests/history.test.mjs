@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { File } from "node:buffer";
-import { pushUndo, trackSave, undo, redo } from "../src/core.js";
+import { noteEdit, pushUndo, trackSave, undo, redo } from "../src/core.js";
 import { bakeScene } from "../src/bake.js";
 
 const scenes = new Map();
-globalThis.game = { scenes, world: { id: "world" }, i18n: { localize: key => key } };
+globalThis.game = { user: { id: "me" }, scenes, world: { id: "world" }, i18n: { localize: key => key } };
 globalThis.ui = { notifications: { warn: message => assert.fail(message) } };
 globalThis.foundry = { utils: {
   objectsEqual: isDeepStrictEqual, Color: { from: () => 0 }, deepClone: structuredClone,
@@ -512,4 +512,28 @@ test("several steps on one drawing undo and redo in order", async () => {
     seen.push([doc.source.x, doc.source.shape.width]);
   }
   assert.deepEqual(seen, [[1, 10], [0, 1], [1, 10], [2, 20], [1, 10]]);
+});
+
+test("undo won't delete a new drawing or an erased piece that someone else edited since", async () => {
+  const scene = makeScene("edited-by-others");
+  const doc = addDoc(scene, "Drawing", { _id: "stroke" });
+  noteEdit(doc, { x: 1 }, "them"); // before the step: doesn't count
+  const step = () => pushUndo({ scene: scene.id, created: ["stroke"], deleted: [{ _id: "original" }] });
+
+  step();
+  noteEdit(doc, { _id: "stroke", x: 5 }, "them");
+  await expectUndoFailed(() => undo());
+  assert.deepEqual([...scene.drawings.keys()], ["stroke"]);
+
+  step();
+  noteEdit(doc, { x: 5 }, "me");
+  noteEdit(doc, { sort: 3, flags: { scratchpad: { layer: "b" } } }, "them"); // a GM reordering layers
+  assert.equal(undo(), true);
+  await flushHistory();
+  assert.deepEqual([...scene.drawings.keys()], ["original"]);
+
+  // Redo deletes the restored original, so the same applies to it.
+  noteEdit({ id: "original" }, { flags: { scratchpad: { dash: "dotted" } } }, "them");
+  await expectUndoFailed(() => redo());
+  assert.equal(scene.drawings.has("original"), true);
 });

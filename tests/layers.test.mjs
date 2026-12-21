@@ -139,3 +139,25 @@ test("a layer is kept when a hook refuses to move its drawings", async () => {
   await assert.rejects(saveLayers([b], { resort: true, moves: { a: "b" } }), /not deleted/);
   assert.deepEqual(scene.flags.layers, [a, b]);
 });
+
+test("new drawings go on the viewed v14 level; restored, copied and v13 ones are left alone", () => {
+  const hooks = {};
+  globalThis.Hooks = { on: (name, fn) => { hooks[name] = fn; } };
+  globalThis.game = { user: { id: "me", isGM: true }, settings: { get: () => ({}) } };
+  registerLayerHooks();
+  const scene = Object.assign(fakeScene([{ id: "a", name: "A" }], []), { id: "s", levels: { size: 2 } });
+  globalThis.canvas = { scene, level: { id: "upstairs" } };
+  const levelsFor = (data, options = {}) => {
+    const source = {};
+    hooks.preCreateDrawing({ parent: scene, updateSource: c => Object.assign(source, c) }, data, options, "me");
+    return source.levels;
+  };
+  assert.deepEqual(levelsFor({}), ["upstairs"]);
+  assert.equal(levelsFor({ levels: ["ground"] }), undefined);
+  assert.equal(levelsFor({ flags: { scratchpad: { layer: "a" } } }), undefined); // eraser pieces, undo, paste
+  assert.equal(levelsFor({}, { scratchpadRestore: true }), undefined);
+  scene.levels = { size: 1 };
+  assert.equal(levelsFor({}), undefined);
+  scene.levels = undefined; // v13
+  assert.equal(levelsFor({}), undefined);
+});

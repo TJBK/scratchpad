@@ -91,3 +91,15 @@ test("an 'end' always follows a broadcast 'start', even if sharing turned off mi
   pen.cancel();
   assert.deepEqual(sent, []);
 });
+
+test("a stroke on another v14 level is not previewed, and replaces that user's earlier preview", () => {
+  canvas.level = { id: "ground" };
+  onSocket({ ...start("u", 1), level: "ground" }, "u");
+  const preview = added.at(-1);
+  const before = added.length;
+  onSocket({ ...start("u", 2), level: "upstairs" }, "u");
+  assert.equal(added.length, before);
+  assert.equal(preview.destroyed, true);
+  onSocket({ t: "move", scene: "s", id: 2, pts: [1, 1] }, "u"); // no preview to extend: ignored
+  delete canvas.level;
+});

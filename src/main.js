@@ -1,6 +1,6 @@
 // Registers Scratchpad settings, keybindings, scene controls, and document/canvas hooks.
 
-import { MODULE, TOOL, activeTool, undo, redo, t } from "./core.js";
+import { MODULE, TOOL, activeTool, noteEdit, undo, redo, t } from "./core.js";
 import { mountUI, syncUI, attachCanvas, focusPalette } from "./ui.js";
 import { onSocket, dropRemoteStroke } from "./tools/pen.js";
 import { refreshSelection, deleteSelected, selectedDrawings } from "./tools/select.js";
@@ -124,7 +124,8 @@ Hooks.on("refreshDrawing", onRefreshDrawing);
 Hooks.on("canvasPan", onCanvasPan);
 Hooks.on("createDrawing", scheduleRender);
 
-Hooks.on("updateDrawing", () => {
+Hooks.on("updateDrawing", (doc, changes, options, userId) => {
+  noteEdit(doc, changes, userId);
   refreshSelection();
   scheduleRender();
 });
