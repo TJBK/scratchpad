@@ -65,13 +65,14 @@ async function restoreBackground() {
   pushUndo({ scene: scene.id, background: { level, src: previous } });
 }
 
-// The shape box plus what is painted outside it: half the stroke, the soft-edge blur (screen pixels,
+// The shape box plus what is painted outside it: the stroke, the soft-edge blur (screen pixels,
 // so converted to world units) and the shadow offset (core.js drawLine).
 function inkBounds(d) {
   const b = docBounds(d);
   const w = d.strokeWidth ?? 0;
   const blur = (d.object?.shape?.filters?.[0]?.blur ?? 0) / (canvas.stage?.scale.x || 1);
-  const pad = w / 2 + blur + (d.getFlag(MODULE, "shadow") ? Math.max(8, w) : 0);
+  // A square tip's mitred corners reach up to a full width out (miterLimit 2 in drawLine).
+  const pad = (d.getFlag(MODULE, "brush") === "square" ? w : w / 2) + blur + (d.getFlag(MODULE, "shadow") ? Math.max(8, w) : 0);
   return { minX: b.minX - pad, minY: b.minY - pad, maxX: b.maxX + pad, maxY: b.maxY + pad };
 }
 

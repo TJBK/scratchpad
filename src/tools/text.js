@@ -81,12 +81,13 @@ function resizeTextarea(el, scaledSize) {
   el.style.height = `${Math.ceil(lines.length * scaledSize * LINE_HEIGHT_RATIO + 8)}px`;
 }
 
-function openEditor(at, doc) {
-  const fontSize = doc?.fontSize ?? setting("textSize");
-  const color = doc ? doc._source.textColor : penColor();
+// `draft` is an earlier editor whose text could not be saved.
+function openEditor(at, doc, draft) {
+  const fontSize = draft?.fontSize ?? doc?.fontSize ?? setting("textSize");
+  const color = draft ? draft.color : doc ? doc._source.textColor : penColor();
   const el = document.createElement("textarea");
   el.id = "scratchpad-text";
-  el.value = doc?.text ?? "";
+  el.value = draft?.el.value ?? doc?.text ?? "";
   el.style.color = color;
   el.style.background = editorBackground(color);
   el.setAttribute("aria-label", t("TextTool"));
@@ -102,7 +103,9 @@ function openEditor(at, doc) {
   });
 
   const f = doc?.flags[MODULE] ?? {};
-  const textStyle = doc
+  const textStyle = draft
+    ? { font: draft.font, bold: draft.bold, italic: draft.italic, align: draft.align }
+    : doc
     ? { font: doc.fontFamily, bold: f.bold, italic: f.italic, align: f.align }
     : { font: setting("font"), bold: setting("bold"), italic: setting("italic"), align: setting("align") };
   applyEditorFont(el, textStyle);
@@ -148,11 +151,25 @@ const commit = () => trackSave(saveText());
 
 async function saveText() {
   if (!editor) return;
-  const { el, at, doc, scene, fontSize, color } = editor;
-  const style = editor;
+  const draft = editor;
+  cancel();
+  // Refused or failed: put the text back in front of its author instead of losing it.
+  const reopen = () => {
+    if (!editor && canvas.scene === draft.scene) openEditor(draft.at, draft.doc, draft);
+  };
+  try {
+    if (await writeText(draft) === false) reopen();
+  } catch (err) {
+    reopen();
+    throw err;
+  }
+}
+
+// Resolves to false if a hook refused the new drawing.
+async function writeText(style) {
+  const { el, at, doc, scene, fontSize, color } = style;
   const fontFamily = style.font || CONFIG.defaultFontFamily;
   const flags = textFlags(style);
-  cancel();
 
   const text = el.value.replace(/\s+$/, "");
   const shape = measureTextShape(text, fontSize, style);
@@ -198,5 +215,6 @@ async function saveText() {
     fillType: CONST.DRAWING_FILL_TYPES.NONE,
     flags: { [MODULE]: { ...flags, ...(setting("private") && { private: true }) } }
   }]);
-  if (created) pushUndo({ scene: scene.id, created: [created.id] });
+  if (!created) return false;
+  pushUndo({ scene: scene.id, created: [created.id] });
 }

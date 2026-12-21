@@ -460,3 +460,15 @@ test("a v14 level whose image is tinted or moved is not baked", async () => {
   assert.equal(bgDoc.background.src, "original.webp");
   assert.equal(scene.drawings.has("drawing"), true);
 });
+
+test("a square tip's corners count as ink when deciding what fits in a bake", async () => {
+  const { scene, add } = setupBake("square");
+  for (const [id, brush] of [["round", undefined], ["square", "square"]]) {
+    const doc = add("Drawing", id);
+    doc.strokeWidth = 16; // 10px from the edge: 8px of round ink fits, 16px of square corner does not
+    doc.object.shape.filters = null;
+    doc.getFlag = (_m, key) => (key === "brush" ? brush : undefined);
+  }
+  await bakeScene();
+  assert.deepEqual([...scene.drawings.keys()], ["square"]);
+});

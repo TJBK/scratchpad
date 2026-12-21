@@ -1,6 +1,6 @@
 // Partial eraser tool that slices circular paths out of existing polyline drawings rather than deleting whole strokes.
 import { MODULE, view, setting, canEdit, isPolygon, shapeFor, docLine, docBounds, hitsLine, inBounds, unrotate, pushUndo } from "../core.js";
-import { bounds, erasePath, nearestValues, shiftMarks, simplify } from "../geometry.js";
+import { bounds, erasePath, fitMarks, inkErased, nearestValues, shiftMarks, simplify } from "../geometry.js";
 import { layerIdOf } from "../layers.js";
 
 const ERASER_COLOR = 0xff5555;
@@ -96,11 +96,16 @@ export default {
       const pad = doc.strokeWidth * 1.5 + 8; // stroke half-width plus drop shadow offset
       const ownBox = { minX: -pad, minY: -pad, maxX: doc.shape.width + pad, maxY: doc.shape.height + pad };
       const mark = { r: Math.round(radius * 10) / 10, p: markPath.flatMap(([x, y]) => [x - doc.x, y - doc.y]) };
-      const marks = [...(doc.getFlag(MODULE, "erase") ?? []), ...shiftMarks([mark], 0, 0, ownBox)];
+      const marks = fitMarks([...(doc.getFlag(MODULE, "erase") ?? []), ...shiftMarks([mark], 0, 0, ownBox)], doc.shape);
       const cutRadius = radius - doc.strokeWidth / 2;
       const pieces = cutRadius > 0 && !doc.fillType ? erasePath([line], path, cutRadius) : [line];
 
       if (pieces.length === 1 && pieces[0] === line) {
+        // Rubbed out completely: don't leave an invisible drawing behind.
+        if (nothingLeft(doc, docLine(doc, 0, 0), marks)) {
+          deleted.push(doc.toObject());
+          continue;
+        }
         updates.push({ _id: doc.id, [MARKS_KEY]: marks });
         prevUpdates.push({ _id: doc.id, [MARKS_KEY]: doc.getFlag(MODULE, "erase") ?? [] });
         continue;
@@ -114,13 +119,16 @@ export default {
         const pieceBox = bounds(piece);
         if (pieceBox.maxX - pieceBox.minX < MIN_FRAGMENT_SIZE && pieceBox.maxY - pieceBox.minY < MIN_FRAGMENT_SIZE) continue;
         const local = { minX: -pad, minY: -pad, maxX: pieceBox.maxX - pieceBox.minX + pad, maxY: pieceBox.maxY - pieceBox.minY + pad };
+        const shape = shapeFor(piece, pieceBox);
+        const erase = shiftMarks(marks, doc.x - pieceBox.minX, doc.y - pieceBox.minY, local);
+        if (nothingLeft(doc, piece.map(([x, y]) => [x - pieceBox.minX, y - pieceBox.minY]), erase)) continue;
         const own = {
           layer: layerIdOf(doc), // without it, pieces of a drawing that never had a layer land on the active one
-          erase: shiftMarks(marks, doc.x - pieceBox.minX, doc.y - pieceBox.minY, local),
+          erase: fitMarks(erase, shape),
           ...(pressure && { pressure: nearestValues(line, pressure, piece) })
         };
         const flags = foundry.utils.mergeObject(base.flags, { [MODULE]: own }, { inplace: false });
-        created.push({ ...base, flags, x: pieceBox.minX, y: pieceBox.minY, shape: { ...base.shape, ...shapeFor(piece, pieceBox) } });
+        created.push({ ...base, flags, x: pieceBox.minX, y: pieceBox.minY, shape: { ...base.shape, ...shape } });
       }
     }
 
@@ -165,6 +173,16 @@ function drawCursor([x, y]) {
 
 function drawStamp([x, y], radius) {
   view.preview.beginFill(ERASER_COLOR, 0.15).drawCircle(x, y, radius).endFill();
+}
+
+// `line` and `marks` are relative to the same origin. Filled shapes always count as having ink left.
+function nothingLeft(doc, line, marks) {
+  if (doc.fillType) return false;
+  const { brush, hardness, shadow } = doc.flags[MODULE] ?? {};
+  // Square corners and soft edges reach further out than half the width.
+  const reach = brush === "square" || hardness < 100 ? doc.strokeWidth : doc.strokeWidth / 2;
+  const o = Math.max(8, doc.strokeWidth); // shadow offset, as in drawLine
+  return inkErased(line, reach, marks) && (!shadow || inkErased(line.map(([x, y]) => [x + o, y + o]), reach, marks));
 }
 
 function isErasable(doc) {

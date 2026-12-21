@@ -177,6 +177,40 @@ export function shiftMarks(marks, dx, dy, box) {
   return out;
 }
 
+/**
+ * Erase marks scaled to a drawing's current size. Each records the size it was made at (`s`), since
+ * resizing a drawing scales its points but not its flags. Marks without one are taken to fit already.
+ */
+export function fitMarks(marks, { width, height }) {
+  return (marks ?? []).map(({ r, p, s = [width, height] }) => {
+    // Sizes of 1 or less are the padding of a flat line, not a size to scale from.
+    const sx = s[0] > 1 ? width / s[0] : 1;
+    const sy = s[1] > 1 ? height / s[1] : 1;
+    // shortcut: a mark stays round, so uneven stretching is approximate; store ellipses if that shows.
+    return { r: r * Math.sqrt(sx * sy), p: p.map((v, i) => v * (i % 2 ? sy : sx)), s: [width, height] };
+  });
+}
+
+/**
+ * Whether erase marks cover all the ink within `reach` of a polyline. Sampled with some slack, so a thin
+ * visible sliver counts as not erased.
+ */
+export function inkErased(line, reach, marks) {
+  const slack = reach / 8;
+  const bands = marks.map(({ r, p }) => {
+    const path = [];
+    for (let i = 0; i + 1 < p.length; i += 2) path.push([p[i], p[i + 1]]);
+    return { r: r - slack, path: path.length === 1 ? [path[0], path[0]] : path };
+  });
+  const ring = (radius, count) => Array.from({ length: count }, (_, i) => {
+    const angle = (i / count) * Math.PI * 2;
+    return [Math.cos(angle) * radius, Math.sin(angle) * radius];
+  });
+  const offsets = [[0, 0], ...ring(reach / 2, 8), ...ring(reach, 16)];
+  return resample(line, Math.max(1, reach / 2)).every(([x, y]) => offsets.every(([ox, oy]) =>
+    bands.some(({ r, path }) => distanceToPolyline([x + ox, y + oy], path) <= r)));
+}
+
 const inBox = ([x, y], b) => x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY;
 
 // Liang-Barsky clip: does segment a-b pass through box b?

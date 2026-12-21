@@ -52,12 +52,11 @@ function fittedHeight(html, width) {
   return height;
 }
 
-async function createCard([x, y]) {
-  const scene = canvas.scene;
-  const result = await openEditor("", DEFAULT_FILL);
+async function createCard([x, y], scene = canvas.scene, draft = { html: "", fill: DEFAULT_FILL }) {
+  const result = await openEditor(draft.html, draft.fill);
   if (!result) return;
 
-  await trackSave(scene.createEmbeddedDocuments("Drawing", [{
+  const saved = await trackSave(scene.createEmbeddedDocuments("Drawing", [{
     author: game.user.id,
     x,
     y,
@@ -75,19 +74,22 @@ async function createCard([x, y]) {
     flags: { [MODULE]: { card: { html: result.html, links: [] }, ...(setting("private") && { private: true }) } }
   }]).then(([doc]) => {
     if (doc) pushUndo({ scene: scene.id, created: [doc.id] });
-  }));
+    return Boolean(doc);
+  })).catch(() => false);
+  if (!saved) return createCard([x, y], scene, result); // refused or failed: don't lose the text
 }
 
-async function editCard(doc) {
+async function editCard(doc, draft = { html: cardData(doc)?.html ?? "", fill: doc._source.fillColor || DEFAULT_FILL }) {
   const htmlKey = `flags.${MODULE}.card.html`;
-  const result = await openEditor(cardData(doc)?.html ?? "", doc._source.fillColor || DEFAULT_FILL);
+  const result = await openEditor(draft.html, draft.fill);
   if (!result || !doc.parent?.drawings.has(doc.id)) return;
 
   const height = Math.max(doc.shape.height, fittedHeight(result.html, doc.shape.width));
   const prev = { _id: doc.id, [htmlKey]: cardData(doc)?.html ?? "", fillColor: doc._source.fillColor, "shape.height": doc.shape.height };
   const scene = doc.parent;
-  await trackSave(doc.update({ [htmlKey]: result.html, fillColor: result.fill, "shape.height": height })
-    .then(() => pushUndo({ scene: scene.id, updated: [prev] })));
+  const saved = await trackSave(doc.update({ [htmlKey]: result.html, fillColor: result.fill, "shape.height": height })
+    .then(() => { pushUndo({ scene: scene.id, updated: [prev] }); return true; })).catch(() => false);
+  if (!saved) return editCard(doc, result);
 }
 
 function openEditor(html, fill) {

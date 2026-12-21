@@ -139,7 +139,7 @@ export function hitsLine(doc, point, reach, line = docLine(doc)) {
 }
 
 
-const BRUSH_CAPS = { round: ["round", "round"], square: ["square", "miter"], flat: ["butt", "bevel"] };
+const BRUSH_CAPS = { round: ["round", "round"], square: ["square", "miter"] };
 const SHADOW_COLOR = "#000000";
 const SHADOW_ALPHA = 0.35;
 

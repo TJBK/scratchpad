@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { registerLayerHooks, saveLayers, SORT_BAND } from "../src/layers.js";
+import { registerLayerHooks, saveLayers, sortWithinLayer, SORT_BAND } from "../src/layers.js";
 
 function fakeScene(layers, drawings) {
   const scene = {
@@ -26,9 +26,9 @@ test("reordering layers keeps unflagged drawings in the layer they were in", asy
 
   const byId = Object.fromEntries(canvas.scene.updates.map(u => [u._id, u]));
   assert.equal(byId.legacy["flags.scratchpad.layer"], "a");
-  assert.equal(byId.legacy.sort, SORT_BAND + 5);
+  assert.equal(Math.floor(byId.legacy.sort / SORT_BAND), 1);
   assert.equal(byId.onB["flags.scratchpad.layer"], "b");
-  assert.equal(byId.onB.sort, 3);
+  assert.equal(Math.floor(byId.onB.sort / SORT_BAND), 0);
 });
 
 test("deleting a layer moves its drawings, including unflagged ones, to the target", async () => {
@@ -95,4 +95,31 @@ test("undo restores a drawing without a layer flag to the bottom layer, new ones
   assert.equal(layerFor({}, { keepId: true, scratchpadRestore: true }), "a");
   assert.equal(layerFor({}, { keepId: true, isUndo: true }), "a"); // core's own undo
   assert.equal(layerFor({ flags: { scratchpad: { layer: "b" } } }, { scratchpadRestore: true }), "b");
+});
+
+test("reordering layers keeps each layer's own order, including drawings sent to the back", async () => {
+  const a = { id: "a", name: "A" }, b = { id: "b", name: "B" };
+  const drawings = [drawing("front", 2, "a"), drawing("back", -1, "a"), drawing("middle", 1, "a"), drawing("onB", SORT_BAND + 1, "b")];
+  globalThis.canvas = { scene: fakeScene([a, b], drawings) };
+
+  await saveLayers([b, a], { resort: true });
+
+  const order = canvas.scene.updates.filter(u => u["flags.scratchpad.layer"] === "a").sort((x, y) => x.sort - y.sort);
+  assert.deepEqual(order.map(u => u._id), ["back", "middle", "front"]);
+  assert.ok(order.every(u => Math.floor(u.sort / SORT_BAND) === 1));
+});
+
+test("front and back stay within the drawing's layer", () => {
+  const layers = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
+  const [a1, a2, b1, b2] = [drawing("a1", 1, "a"), drawing("a2", 2, "a"), drawing("b1", SORT_BAND, "b"), drawing("b2", SORT_BAND + 1, "b")];
+  const scene = fakeScene(layers, [a1, a2, b1, b2]);
+
+  assert.deepEqual(sortWithinLayer(scene, [a1], true), [{ _id: "a1", sort: 3 }]);
+  assert.deepEqual(sortWithinLayer(scene, [a2], false), [{ _id: "a2", sort: 0 }]);
+  assert.deepEqual(sortWithinLayer(scene, [a2], true), []); // already in front
+
+  // No room under b1: the layer is renumbered inside its own band.
+  const back = sortWithinLayer(scene, [b2], false);
+  assert.deepEqual(back.map(u => u._id), ["b2", "b1"]);
+  assert.ok(back[0].sort < back[1].sort && back.every(u => Math.floor(u.sort / SORT_BAND) === 1));
 });
