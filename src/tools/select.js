@@ -1,7 +1,7 @@
 // Click or lasso to select (Shift toggles), drag inside the box to move, Delete/Backspace to remove.
 // Palette color/style/width changes apply to the selection.
 
-import { MODULE, TOOL, view, activeTool, canEdit, isPolygon, inBounds, docLine, docBounds, hitsLine, unrotate, pushUndo } from "../core.js";
+import { MODULE, TOOL, view, activeTool, canEdit, isPolygon, inBounds, docLine, docBounds, hitsLine, unrotate, pushUndo, trackSave } from "../core.js";
 import { pointInPolygon, polylineHitsPolygon, rectShape } from "../geometry.js";
 import { cardData } from "../board.js";
 import { renderLayersPanel } from "../layers.js";
@@ -207,8 +207,8 @@ export function deleteSelected() {
   drawOverlay();
   renderLayersPanel();
 
-  scene.deleteEmbeddedDocuments("Drawing", deleted.map(d => d._id))
-    .then(() => pushUndo({ scene: scene.id, deleted }));
+  trackSave(scene.deleteEmbeddedDocuments("Drawing", deleted.map(d => d._id))
+    .then(() => pushUndo({ scene: scene.id, deleted })));
   return true;
 }
 

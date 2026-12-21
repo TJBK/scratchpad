@@ -1,6 +1,7 @@
 // Partial eraser tool that slices circular paths out of existing polyline drawings rather than deleting whole strokes.
 import { MODULE, view, setting, canEdit, isPolygon, shapeFor, docLine, docBounds, hitsLine, inBounds, unrotate, pushUndo } from "../core.js";
 import { bounds, erasePath, nearestValues, shiftMarks, simplify } from "../geometry.js";
+import { layerIdOf } from "../layers.js";
 
 const ERASER_COLOR = 0xff5555;
 const MIN_FRAGMENT_SIZE = 0.1;
@@ -114,6 +115,7 @@ export default {
         if (pieceBox.maxX - pieceBox.minX < MIN_FRAGMENT_SIZE && pieceBox.maxY - pieceBox.minY < MIN_FRAGMENT_SIZE) continue;
         const local = { minX: -pad, minY: -pad, maxX: pieceBox.maxX - pieceBox.minX + pad, maxY: pieceBox.maxY - pieceBox.minY + pad };
         const own = {
+          layer: layerIdOf(doc), // without it, pieces of a drawing that never had a layer land on the active one
           erase: shiftMarks(marks, doc.x - pieceBox.minX, doc.y - pieceBox.minY, local),
           ...(pressure && { pressure: nearestValues(line, pressure, piece) })
         };
@@ -125,9 +127,11 @@ export default {
     if (!deleted.length && !updates.length) return;
     const createdDocs = created.length ? await scene.createEmbeddedDocuments("Drawing", created) : [];
     try {
+      // A preCreate hook can veto pieces without rejecting the request.
+      if (createdDocs.length < created.length) throw new Error("Scratchpad: erased pieces were refused");
       if (deleted.length) await scene.deleteEmbeddedDocuments("Drawing", deleted.map(d => d._id));
     } catch (err) {
-      // Someone else removed an original first: take the new pieces back out instead of leaving duplicates.
+      // Pieces were refused, or someone else removed an original first: take the new pieces back out instead of leaving duplicates.
       if (createdDocs.length) await scene.deleteEmbeddedDocuments("Drawing", createdDocs.map(d => d.id));
       throw err;
     }

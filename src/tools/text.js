@@ -1,7 +1,7 @@
 // Uses an inline <textarea> over the canvas so Enter makes real line breaks.
 // Ctrl+Enter or clicking elsewhere commits; Escape cancels.
 
-import { MODULE, setting, penColor, canEdit, inBounds, docBounds, pushUndo, t } from "../core.js";
+import { MODULE, setting, penColor, canEdit, inBounds, docBounds, pushUndo, trackSave, t } from "../core.js";
 import { isLightColor } from "../sanitize.js";
 
 const CHAR_WIDTH_RATIO = 0.65;
@@ -141,7 +141,12 @@ function measureTextShape(text, fontSize, { font, bold, italic } = {}) {
   };
 }
 
-async function commit() {
+// Any drawing can carry a label. One with a line or fill of its own is more than its text, so it keeps its shape.
+const hasVisibleShape = doc => (doc.strokeWidth > 0 && doc.strokeAlpha > 0) || (Boolean(doc.fillType) && doc.fillAlpha > 0);
+
+const commit = () => trackSave(saveText());
+
+async function saveText() {
   if (!editor) return;
   const { el, at, doc, scene, fontSize, color } = editor;
   const style = editor;
@@ -158,7 +163,8 @@ async function commit() {
     const sameStyle = fontFamily === doc.fontFamily && Object.keys(flags).every(k => flags[k] === prevFlags[k]);
     if (text === doc.text && color === doc._source.textColor && fontSize === doc.fontSize && sameStyle) return;
 
-    if (!text) {
+    const isLabel = hasVisibleShape(doc);
+    if (!text && !isLabel) {
       const deleted = [doc.toObject()];
       await doc.delete();
       return pushUndo({ scene: scene.id, deleted });
@@ -171,9 +177,9 @@ async function commit() {
       fontSize: doc.fontSize,
       fontFamily: doc.fontFamily,
       [`flags.${MODULE}`]: prevFlags,
-      shape: doc.toObject().shape
+      ...(!isLabel && { shape: doc.toObject().shape })
     };
-    await doc.update({ text, textColor: color, fontSize, fontFamily, [`flags.${MODULE}`]: flags, shape });
+    await doc.update({ text, textColor: color, fontSize, fontFamily, [`flags.${MODULE}`]: flags, ...(!isLabel && { shape }) });
     return pushUndo({ scene: scene.id, updated: [prev] });
   }
 

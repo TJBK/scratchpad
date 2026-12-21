@@ -4,6 +4,8 @@ import { visibleToPlayers } from "./layers.js";
 import { cardData } from "./board.js";
 
 const MAX_BAKE_SIZE = 8192;
+// Matches the names bakeScene gives its uploads.
+const isBakedImage = src => /\/scratchpad\/\w+-\d+\.webp(\?|$)/.test(src ?? "");
 
 // v14 keeps the background on the viewed Level; writing scene.background there is silently dropped.
 function bakeTarget() {
@@ -75,6 +77,9 @@ function inkBounds(d) {
 
 export async function bakeScene({ tiles = false, remove = true } = {}) {
   const { scene, bgDoc, level, flag } = bakeTarget();
+  if (level && hasImageAdjustments(bgDoc)) {
+    throw new Error("this level's image has a tint, offset, anchor, scale or rotation, which would be applied twice. Reset those first.");
+  }
   // The image only covers the scene rectangle. When baked things are removed, only those wholly
   // inside it are baked; the rest stay as they are, so nothing ends up both baked and still on the map.
   const rect = canvas.dimensions.sceneRect;
@@ -96,9 +101,9 @@ export async function bakeScene({ tiles = false, remove = true } = {}) {
   const blob = await renderSceneImage(drawings, bakedTiles);
   const path = await upload(blob, `${scene.id}-${Date.now()}.webp`);
 
-  // Keep the very first original so the pre-bake background can always be restored.
+  // Baking over a bake keeps the original from before the first one; a map chosen since then is a new original.
   const previous = bgDoc.background.src ?? null;
-  const original = scene.getFlag(MODULE, flag) ?? previous ?? "";
+  const original = (isBakedImage(previous) ? scene.getFlag(MODULE, flag) : null) ?? previous ?? "";
   // One undo step puts back the old background and everything the bake removed.
   const undo = { scene: scene.id, background: { level, src: previous }, deleted: drawingSnapshots,
     tiles: { deleted: tileSnapshots } };
@@ -141,6 +146,14 @@ export async function bakeScene({ tiles = false, remove = true } = {}) {
     // A refused background update with nothing removed changed nothing: an empty step would only clear redo.
     if (bgDoc.background.src === path || undo.deleted.length || undo.tiles.deleted.length) pushUndo(undo);
   }
+}
+
+// v14 draws a level's image with these settings. The bake already contains them, so they would apply twice.
+function hasImageAdjustments(level) {
+  const { tint } = level.background;
+  const { anchorX, anchorY, offsetX, offsetY, scaleX, scaleY, rotation } = level.textures;
+  return (tint != null && Number(tint) !== 0xffffff) || anchorX !== 0.5 || anchorY !== 0.5 ||
+    offsetX !== 0 || offsetY !== 0 || scaleX !== 1 || scaleY !== 1 || rotation !== 0;
 }
 
 async function renderSceneImage(drawings, tiles) {

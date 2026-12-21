@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { File } from "node:buffer";
-import { pushUndo, undo, redo } from "../src/core.js";
+import { pushUndo, trackSave, undo, redo } from "../src/core.js";
 import { bakeScene } from "../src/bake.js";
 
 const scenes = new Map();
@@ -162,7 +162,10 @@ function setupBake(id, { upload = () => {}, render = () => {}, level = false } =
     app: { renderer: { render, extract: { canvas: () => ({ toBlob: resolve => resolve(new Blob()) }) } } }
   });
   if (level) {
-    canvas.level = { id: "level", background: { src: "original.webp" }, update: scene.update };
+    canvas.level = {
+      id: "level", background: { src: "original.webp", tint: 0xffffff }, update: scene.update,
+      textures: { anchorX: 0.5, anchorY: 0.5, offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, rotation: 0 }
+    };
     scene.levels = new Map([[canvas.level.id, canvas.level]]);
   }
   foundry.applications = { apps: { FilePicker: { implementation: {
@@ -386,4 +389,74 @@ test("bake undo and redo are exempt from the lock check (bakes take locked drawi
   assert.equal(redo(), true);
   await flushHistory();
   assert.equal(scene.drawings.has("baked"), false);
+});
+
+test("undo pressed while a drawing is still saving takes back that drawing, and can be redone", async () => {
+  const scene = makeScene("pending");
+  addDoc(scene, "Drawing", { _id: "first" });
+  pushUndo({ scene: scene.id, created: ["first"] });
+  const server = deferred();
+  trackSave(server.promise.then(() => {
+    addDoc(scene, "Drawing", { _id: "second" });
+    pushUndo({ scene: scene.id, created: ["second"] });
+  }));
+  assert.equal(undo(), true);
+  await flushHistory();
+  assert.equal(scene.drawings.has("first"), true);
+
+  server.resolve();
+  await flushHistory();
+  assert.deepEqual([...scene.drawings.keys()], ["first"]);
+  assert.equal(redo(), true);
+  await flushHistory();
+  assert.deepEqual([...scene.drawings.keys()], ["first", "second"]);
+});
+
+test("a failed save does not block undo", async () => {
+  const scene = makeScene("pending-fails");
+  addDoc(scene, "Drawing", { _id: "first" });
+  pushUndo({ scene: scene.id, created: ["first"] });
+  const logged = [];
+  const error = console.error;
+  console.error = err => logged.push(err.message);
+  trackSave(Promise.reject(new Error("rejected")));
+  assert.equal(undo(), true);
+  await flushHistory();
+  console.error = error;
+  assert.deepEqual(logged, ["rejected"]);
+  assert.equal(scene.drawings.has("first"), false);
+});
+
+test("the remembered original follows a map changed between bakes, but not a bake over a bake", async () => {
+  const { scene } = setupBake("originals");
+  const flags = {};
+  scene.getFlag = (_m, key) => flags[key];
+  const update = scene.update.bind(scene);
+  scene.update = async change => {
+    if ("flags.scratchpad.originalBackground" in change) flags.originalBackground = change["flags.scratchpad.originalBackground"];
+    return update(change);
+  };
+  const picker = foundry.applications.apps.FilePicker.implementation;
+  picker.upload = async (_source, dir, file) => ({ path: `${dir}/${file.name}` });
+
+  await bakeScene();
+  await bakeScene();
+  assert.equal(flags.originalBackground, "original.webp");
+  scene.background.src = "new-map.webp";
+  await bakeScene();
+  await bakeScene();
+  assert.equal(flags.originalBackground, "new-map.webp");
+  while (undo()) await flushHistory();
+});
+
+test("a v14 level whose image is tinted or moved is not baked", async () => {
+  const { scene, add, bgDoc } = setupBake("adjusted", { level: true });
+  add("Drawing", "drawing");
+  bgDoc.background.tint = 0xff0000;
+  await assert.rejects(bakeScene(), /applied twice/);
+  bgDoc.background.tint = 0xffffff;
+  bgDoc.textures.offsetX = 50;
+  await assert.rejects(bakeScene(), /applied twice/);
+  assert.equal(bgDoc.background.src, "original.webp");
+  assert.equal(scene.drawings.has("drawing"), true);
 });

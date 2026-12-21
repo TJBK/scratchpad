@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { saveLayers, SORT_BAND } from "../src/layers.js";
+import { registerLayerHooks, saveLayers, SORT_BAND } from "../src/layers.js";
 
 function fakeScene(layers, drawings) {
   const scene = {
@@ -76,4 +76,23 @@ test("a deleted layer's drawings are moved before its definition is removed", as
 
   await saveLayers([a, b], { resort: true, moves: { c: "b" } });
   assert.equal(flags.onC, "b");
+});
+
+test("undo restores a drawing without a layer flag to the bottom layer, new ones go on the active layer", () => {
+  const hooks = {};
+  globalThis.Hooks = { on: (name, fn) => { hooks[name] = fn; } };
+  globalThis.game = { user: { id: "me", isGM: true }, settings: { get: () => ({ s: "b" }) } };
+  registerLayerHooks();
+  const scene = Object.assign(fakeScene([{ id: "a", name: "A" }, { id: "b", name: "B" }], []), { id: "s" });
+  const layerFor = (data, options) => {
+    let layer;
+    hooks.preCreateDrawing({ parent: scene, updateSource: c => { layer = c["flags.scratchpad.layer"]; } }, data, options, "me");
+    return layer;
+  };
+
+  assert.equal(layerFor({}, {}), "b");
+  assert.equal(layerFor({}, { keepId: true }), "b"); // core's paste
+  assert.equal(layerFor({}, { keepId: true, scratchpadRestore: true }), "a");
+  assert.equal(layerFor({}, { keepId: true, isUndo: true }), "a"); // core's own undo
+  assert.equal(layerFor({ flags: { scratchpad: { layer: "b" } } }, { scratchpadRestore: true }), "b");
 });

@@ -1,5 +1,5 @@
 // Input overlay above the Foundry canvas (below Foundry's HUD/UI) plus the top tool palette.
-import { MODULE, TOOL, view, activeTool, setting, penColor, toCanvas, t } from "./core.js";
+import { MODULE, TOOL, view, activeTool, setting, penColor, toCanvas, trackSave, t } from "./core.js";
 import pen, { resetRemote } from "./tools/pen.js";
 import shape, { cancelPolygon } from "./tools/shape.js";
 import text, { closeEditor, updateActiveEditor } from "./tools/text.js";
@@ -182,7 +182,7 @@ function mountPalette() {
 
   const applyColor = (c, editorFocus = false) => {
     setColorUI(c);
-    if (restyling()) return restyle({ color: c });
+    if (restyling()) return trackSave(restyle({ color: c }));
     game.settings.set(MODULE, "color", c);
     if (activeTool() === TOOL.TEXT) updateActiveEditor({ color: c }, { focus: editorFocus });
   };
@@ -231,7 +231,7 @@ function mountPalette() {
     if (name === "color") return applyColor(value);
 
     const parsed = type === "range" ? Number(value) : value;
-    if ((name === "dash" || name === "width") && restyling()) return restyle({ [name]: parsed });
+    if ((name === "dash" || name === "width") && restyling()) return trackSave(restyle({ [name]: parsed }));
     game.settings.set(MODULE, name, parsed);
     if (name === "fill") showFillColor();
 
@@ -397,5 +397,5 @@ function finishGesture(e) {
   gesture = null; // clear first: releasing capture fires lostpointercapture -> onUp
   activePointerId = null;
   if (overlay.hasPointerCapture?.(id)) overlay.releasePointerCapture(id);
-  g.up(e);
+  trackSave(g.up(e));
 }

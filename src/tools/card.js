@@ -1,5 +1,5 @@
 // Investigation board card tool: click empty canvas space to create a new card, or click an existing card to edit it.
-import { MODULE, t, setting, canEdit, pushUndo } from "../core.js";
+import { MODULE, t, setting, canEdit, pushUndo, trackSave } from "../core.js";
 import { cardAt, cardData } from "../board.js";
 import { sanitizeHTML, safeColor, textColorOn } from "../sanitize.js";
 
@@ -31,7 +31,7 @@ export default {
     pressedAt = null;
     if (!point) return;
     const doc = cardAt(point);
-    if (!doc) return createCard(point);
+    if (!doc) return void createCard(point); // not awaited: undo must not wait for the dialog
     if (!canEdit(doc)) return ui.notifications.warn(t("NotOwner"));
     editCard(doc);
   },
@@ -57,7 +57,7 @@ async function createCard([x, y]) {
   const result = await openEditor("", DEFAULT_FILL);
   if (!result) return;
 
-  const [doc] = await scene.createEmbeddedDocuments("Drawing", [{
+  await trackSave(scene.createEmbeddedDocuments("Drawing", [{
     author: game.user.id,
     x,
     y,
@@ -73,8 +73,9 @@ async function createCard([x, y]) {
     strokeColor: "#8a7a4a",
     strokeAlpha: 1,
     flags: { [MODULE]: { card: { html: result.html, links: [] }, ...(setting("private") && { private: true }) } }
-  }]);
-  if (doc) pushUndo({ scene: scene.id, created: [doc.id] });
+  }]).then(([doc]) => {
+    if (doc) pushUndo({ scene: scene.id, created: [doc.id] });
+  }));
 }
 
 async function editCard(doc) {
@@ -84,8 +85,9 @@ async function editCard(doc) {
 
   const height = Math.max(doc.shape.height, fittedHeight(result.html, doc.shape.width));
   const prev = { _id: doc.id, [htmlKey]: cardData(doc)?.html ?? "", fillColor: doc._source.fillColor, "shape.height": doc.shape.height };
-  await doc.update({ [htmlKey]: result.html, fillColor: result.fill, "shape.height": height });
-  pushUndo({ scene: doc.parent.id, updated: [prev] });
+  const scene = doc.parent;
+  await trackSave(doc.update({ [htmlKey]: result.html, fillColor: result.fill, "shape.height": height })
+    .then(() => pushUndo({ scene: scene.id, updated: [prev] })));
 }
 
 function openEditor(html, fill) {

@@ -1,6 +1,6 @@
 // Simple per-scene drawing layers. The ordered layer list (bottom first) lives in scene flags;
 // each Drawing stores its layer id in flags.scratchpad.layer, and layer order maps onto Drawing `sort`.
-import { MODULE, t, setting, pushUndo } from "./core.js";
+import { MODULE, t, setting, pushUndo, trackSave } from "./core.js";
 
 export const SORT_BAND = 100000; // sort range reserved for each layer
 const BASE_ID = "base";
@@ -60,13 +60,15 @@ export function registerLayerHooks() {
     if (userId !== game.user.id || !doc.parent) return;
     const layers = getLayers(doc.parent);
     const given = layers.some(l => l.id === data.flags?.[MODULE]?.layer);
+    // An undo (ours or core's) of a drawing that never had a layer: it was on the bottom one, not the active one.
+    const unfiled = (options.scratchpadRestore || options.isUndo) && !data.flags?.[MODULE]?.layer;
     // No layer to draw on: refuse, rather than save a stroke its author cannot see or edit.
     // Data that names its layer (undo, eraser pieces) is restoring a drawing and always goes through.
-    if (!given && !layers.some(isUsable)) {
+    if (!given && !unfiled && !layers.some(isUsable)) {
       ui.notifications.warn(t("LayerNoneUsable"));
       return false;
     }
-    const id = given ? data.flags[MODULE].layer : activeLayer(doc.parent);
+    const id = given ? data.flags[MODULE].layer : unfiled ? layers[0].id : activeLayer(doc.parent);
     const index = layers.findIndex(l => l.id === id);
     const inBand = s => Math.floor(s / SORT_BAND) === index;
     const top = doc.parent.drawings.reduce((m, d) => (inBand(d.sort) ? Math.max(m, d.sort) : m), index * SORT_BAND);
@@ -264,7 +266,7 @@ async function onPanelClick(event) {
     toggleLayersPanel(false);
     return badge.focus(); // like Escape; the button that had focus is gone
   }
-  if (act === "move") return moveToLayer(moveSelection?.() ?? [], activeLayer());
+  if (act === "move") return trackSave(moveToLayer(moveSelection?.() ?? [], activeLayer()));
 
   const layers = foundry.utils.deepClone(getLayers());
   if (act === "add") {

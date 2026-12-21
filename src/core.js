@@ -229,6 +229,16 @@ const redoStack = [];
 const historyGeneration = new Map();
 let historyQueue = Promise.resolve();
 
+// Saves whose undo step is not recorded yet. Undo and redo wait for them: otherwise a quick Ctrl+Z
+// takes back the action before the one the user just made.
+const pendingSaves = new Set();
+export function trackSave(work) {
+  const save = Promise.resolve(work);
+  pendingSaves.add(save);
+  save.catch(err => console.error(err)).finally(() => pendingSaves.delete(save));
+  return work;
+}
+
 // `tiles` ({ created, deleted }) and `background` ({ level, src }) are only used by bakes.
 export function pushUndo({ scene, created = [], deleted = [], updated = [], tiles, background }) {
   historyGeneration.set(scene, (historyGeneration.get(scene) ?? 0) + 1);
@@ -259,7 +269,7 @@ async function applyDocs(scene, type, { created = [], deleted = [], updated = []
   // Restore before removing: if a later request fails, both versions remain instead of neither.
   if (toRestore.length) {
     // A preCreate hook can veto a document without rejecting the request.
-    const restored = await scene.createEmbeddedDocuments(type, toRestore, { keepId: true });
+    const restored = await scene.createEmbeddedDocuments(type, toRestore, { keepId: true, scratchpadRestore: true });
     if (restored.length < toRestore.length) throw new Error(`Scratchpad: ${type} restore was refused`);
   }
   if (createdDocs.length) await scene.deleteEmbeddedDocuments(type, createdDocs.map(d => d._id));
@@ -317,21 +327,23 @@ const enqueue = (op, reverseStack) => {
 };
 
 // Undo and redo act on the viewed scene only, never on a scene the user can't see.
-function takeForScene(stack) {
-  const i = stack.findLastIndex(op => op.scene === canvas.scene?.id);
+function takeForScene(stack, sceneId) {
+  const i = stack.findLastIndex(op => op.scene === sceneId);
   return i < 0 ? null : stack.splice(i, 1)[0];
 }
 
-export function undo() {
-  const op = takeForScene(undoStack);
-  if (!op) return false;
-  enqueue(op, redoStack);
+function step(stack, reverseStack) {
+  const sceneId = canvas.scene?.id; // as pressed: the view may change while a save is pending
+  const run = () => {
+    const op = takeForScene(stack, sceneId);
+    if (!op) return false;
+    enqueue(op, reverseStack);
+    return true;
+  };
+  if (!pendingSaves.size) return run();
+  Promise.allSettled(pendingSaves).then(run);
   return true;
 }
 
-export function redo() {
-  const op = takeForScene(redoStack);
-  if (!op) return false;
-  enqueue(op, undoStack);
-  return true;
-}
+export const undo = () => step(undoStack, redoStack);
+export const redo = () => step(redoStack, undoStack);
