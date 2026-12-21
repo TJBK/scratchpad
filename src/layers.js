@@ -139,7 +139,17 @@ export async function saveLayers(layers, { resort = false, moves = {} } = {}) {
   // bottom layer, which players may see even when the deleted layer was GM-only or hidden.
   const moved = scene.drawings.filter(doc => moves[layerIdOf(doc, old)])
     .map(doc => ({ _id: doc.id, [`flags.${MODULE}.layer`]: moves[layerIdOf(doc, old)] }));
-  if (moved.length) await scene.updateEmbeddedDocuments("Drawing", moved);
+  if (moved.length) {
+    await scene.updateEmbeddedDocuments("Drawing", moved);
+    // A preUpdate hook can veto a move without rejecting the request: keep the layer then.
+    const refused = ({ _id }) => {
+      const doc = scene.drawings.get(_id);
+      return doc && moves[layerIdOf(doc, old)];
+    };
+    if (moved.some(refused)) {
+      throw new Error("Scratchpad: a drawing could not be moved, so its layer was not deleted");
+    }
+  }
   const current = new Map(resort ? scene.drawings.map(doc => [doc.id, { id: layerIdOf(doc, old), flag: doc.getFlag(MODULE, "layer") }]) : []);
   await scene.update({ [`flags.${MODULE}.layers`]: layers });
   if (!resort) return;

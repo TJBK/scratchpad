@@ -8,7 +8,10 @@ import { bakeScene } from "../src/bake.js";
 const scenes = new Map();
 globalThis.game = { scenes, world: { id: "world" }, i18n: { localize: key => key } };
 globalThis.ui = { notifications: { warn: message => assert.fail(message) } };
-globalThis.foundry = { utils: { objectsEqual: isDeepStrictEqual, Color: { from: () => 0 } } };
+globalThis.foundry = { utils: {
+  objectsEqual: isDeepStrictEqual, Color: { from: () => 0 }, deepClone: structuredClone,
+  getProperty: (object, path) => path.split(".").reduce((value, key) => value?.[key], object)
+} };
 globalThis.File ??= File;
 
 const flushHistory = () => new Promise(resolve => setImmediate(resolve));
@@ -38,6 +41,9 @@ function makeScene(id) {
     },
     async createEmbeddedDocuments(type, data) {
       return data.map(source => addDoc(this, type, source));
+    },
+    async updateEmbeddedDocuments(type, changes) {
+      for (const { _id, ...change } of changes) Object.assign(this.getEmbeddedCollection(type).get(_id).source, change);
     }
   };
   scenes.set(id, scene);
@@ -49,6 +55,7 @@ function addDoc(scene, type, source) {
   const doc = {
     ...source, id: source._id, parent: scene, source: structuredClone(source),
     getFlag: () => undefined,
+    get _source() { return this.source; },
     toObject() { return structuredClone(this.source); }
   };
   scene.getEmbeddedCollection(type).set(doc.id, doc);
@@ -471,4 +478,38 @@ test("a square tip's corners count as ink when deciding what fits in a bake", as
   }
   await bakeScene();
   assert.deepEqual([...scene.drawings.keys()], ["square"]);
+});
+
+test("undo leaves a drawing alone if someone changed the same thing since, but undoes the rest", async () => {
+  const scene = makeScene("others");
+  const mine = addDoc(scene, "Drawing", { _id: "mine", x: 10, color: "red" });
+  const theirs = addDoc(scene, "Drawing", { _id: "theirs", x: 10 });
+  pushUndo({ scene: scene.id, updated: [{ _id: "mine", x: 0 }, { _id: "theirs", x: 0 }] });
+  mine.source.color = "blue"; // a different property: no conflict
+  theirs.source.x = 99;
+  assert.equal(undo(), true);
+  await flushHistory();
+  assert.deepEqual([mine.source.x, mine.source.color, theirs.source.x], [0, "blue", 99]);
+
+  // Redo follows the same rule.
+  mine.source.x = 77;
+  await expectUndoFailed(() => redo());
+  assert.equal(mine.source.x, 77);
+});
+
+test("several steps on one drawing undo and redo in order", async () => {
+  const scene = makeScene("sequence");
+  const doc = addDoc(scene, "Drawing", { _id: "d", x: 0, shape: { width: 1, height: 1 } });
+  for (const x of [1, 2]) {
+    const prev = { _id: "d", x: doc.source.x, shape: { ...doc.source.shape } };
+    Object.assign(doc.source, { x, shape: { width: x * 10, height: 1 } });
+    pushUndo({ scene: scene.id, updated: [prev] });
+  }
+  const seen = [];
+  for (const step of [undo, undo, redo, redo, undo]) {
+    assert.equal(step(), true);
+    await flushHistory();
+    seen.push([doc.source.x, doc.source.shape.width]);
+  }
+  assert.deepEqual(seen, [[1, 10], [0, 1], [1, 10], [2, 20], [1, 10]]);
 });

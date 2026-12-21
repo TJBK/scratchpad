@@ -11,12 +11,14 @@ Drawing tools for Foundry VTT (v13 and v14). I built this for my own gaming grou
 - Multi-line text with font, size and alignment
 - Lasso or click select to move and delete drawings
 - Layers you can rename, reorder, hide, lock, or make GM only
-- Private drawings only you can see
+- Private drawings that only show on your own screen
 - Investigation board: formatted cards joined with string
 - Other players see your strokes as you draw them
 - Undo and redo
 - One-click whiteboard scene
 - Bake drawings into the scene background image
+
+Private drawings and hidden or GM-only layers are not shown to other players, but they are not secret: Foundry still sends them to every player, who can read them from the browser console. Don't put spoilers in them.
 
 ## Install
 

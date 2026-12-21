@@ -239,10 +239,33 @@ export function trackSave(work) {
   return work;
 }
 
+// The current values of what `change` sets, down to the sub-keys it names (`flags.scratchpad`, `shape`).
+function currentValues(doc, change) {
+  const values = {};
+  for (const [key, set] of Object.entries(change)) {
+    if (key === "_id") continue;
+    const now = foundry.utils.getProperty(doc._source, key);
+    const nested = set && typeof set === "object" && !Array.isArray(set);
+    values[key] = nested ? Object.fromEntries(Object.keys(set).map(k => [k, now?.[k]])) : now;
+  }
+  return values;
+}
+
+// What each updated drawing looks like right after a step, so undoing it later can tell if someone changed it since.
+function updatedState(scene, updated) {
+  const state = new Map();
+  for (const change of updated) {
+    const doc = scene?.drawings.get(change._id);
+    if (doc) state.set(change._id, JSON.stringify(currentValues(doc, change)));
+  }
+  return state;
+}
+
 // `tiles` ({ created, deleted }) and `background` ({ level, src }) are only used by bakes.
 export function pushUndo({ scene, created = [], deleted = [], updated = [], tiles, background }) {
   historyGeneration.set(scene, (historyGeneration.get(scene) ?? 0) + 1);
-  undoStack.push({ scene, created, deleted, updated, tiles, background });
+  const after = updatedState(game.scenes.get(scene), updated);
+  undoStack.push({ scene, created, deleted, updated, after, tiles, background });
   if (undoStack.length > UNDO_LIMIT) undoStack.shift();
   // A new action only invalidates redo on its own scene.
   for (let i = redoStack.length - 1; i >= 0; i--) if (redoStack[i].scene === scene) redoStack.splice(i, 1);
@@ -259,11 +282,7 @@ async function applyDocs(scene, type, { created = [], deleted = [], updated = []
     const doc = collection.get(change._id);
     if (!doc) continue;
     toUpdate.push(change);
-    const prev = { _id: doc.id };
-    for (const key of Object.keys(change)) {
-      if (key !== "_id") prev[key] = foundry.utils.getProperty(doc._source, key);
-    }
-    prevUpdates.push(prev);
+    prevUpdates.push(foundry.utils.deepClone({ _id: doc.id, ...currentValues(doc, change) }));
   }
 
   // Restore before removing: if a later request fails, both versions remain instead of neither.
@@ -290,6 +309,16 @@ async function swapBackground(scene, { level, src }) {
 async function applyHistory(op, reverseStack, generation) {
   const scene = game.scenes.get(op.scene);
   if (!scene) return;
+  // Leave alone drawings whose same properties were changed since, usually by another user.
+  const updated = op.updated.filter(change => {
+    const doc = scene.drawings.get(change._id);
+    return !doc || !op.after.has(doc.id) || op.after.get(doc.id) === JSON.stringify(currentValues(doc, change));
+  });
+  if (op.updated.length && !updated.length && !op.created.length && !op.deleted.length) {
+    throw new Error("Scratchpad: the drawings in this step were changed since");
+  }
+  op = { ...op, updated };
+
   // The server only checks ownership, so undo must honour Scratchpad's locks itself (the catch in
   // enqueue reports it). Bakes are GM-only and take locked drawings by design.
   const locked = id => {
@@ -309,6 +338,8 @@ async function applyHistory(op, reverseStack, generation) {
   const reverse = { scene: op.scene, ...(await applyDocs(scene, "Drawing", op)) };
   if (op.tiles) reverse.tiles = await applyDocs(scene, "Tile", op.tiles);
   if (op.background) reverse.background = backgroundFirst ? background : await swapBackground(scene, op.background);
+
+  reverse.after = updatedState(scene, reverse.updated);
 
   // A new action may invalidate this undo's redo branch while its document requests are pending.
   if (reverseStack === redoStack && historyGeneration.get(op.scene) !== generation) return;

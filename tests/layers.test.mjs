@@ -8,13 +8,17 @@ function fakeScene(layers, drawings) {
     getFlag: (_m, key) => scene.flags[key],
     update: async changes => { scene.flags.layers = changes["flags.scratchpad.layers"]; },
     updates: null,
-    updateEmbeddedDocuments: async (_type, updates) => { scene.updates = updates; },
+    updateEmbeddedDocuments: async (_type, updates) => {
+      scene.updates = updates;
+      for (const u of updates) drawings.get(u._id).layer = u["flags.scratchpad.layer"];
+    },
     drawings
   };
+  drawings.get = id => drawings.find(d => d.id === id);
   for (const d of drawings) d.parent = scene;
   return scene;
 }
-const drawing = (id, sort, layer) => ({ id, sort, getFlag: () => layer });
+const drawing = (id, sort, layer) => ({ id, sort, layer, getFlag() { return this.layer; } });
 
 test("reordering layers keeps unflagged drawings in the layer they were in", async () => {
   const a = { id: "a", name: "A" }, b = { id: "b", name: "B" };
@@ -122,4 +126,16 @@ test("front and back stay within the drawing's layer", () => {
   const back = sortWithinLayer(scene, [b2], false);
   assert.deepEqual(back.map(u => u._id), ["b2", "b1"]);
   assert.ok(back[0].sort < back[1].sort && back.every(u => Math.floor(u.sort / SORT_BAND) === 1));
+});
+
+test("a layer is kept when a hook refuses to move its drawings", async () => {
+  const a = { id: "a", name: "A" }, b = { id: "b", name: "B", gmOnly: true };
+  // One on B, and one with no layer flag, which counts as on A.
+  const scene = fakeScene([a, b], [drawing("unfiled", 1), drawing("onB", SORT_BAND + 1, "b")]);
+  scene.updateEmbeddedDocuments = async () => {};
+  globalThis.canvas = { scene };
+
+  await assert.rejects(saveLayers([a], { resort: true, moves: { b: "a" } }), /not deleted/);
+  await assert.rejects(saveLayers([b], { resort: true, moves: { a: "b" } }), /not deleted/);
+  assert.deepEqual(scene.flags.layers, [a, b]);
 });
