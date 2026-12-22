@@ -1,10 +1,10 @@
 // Registers Scratchpad settings, keybindings, scene controls, and document/canvas hooks.
 
-import { MODULE, TOOL, activeTool, undo, redo, t } from "./core.js";
+import { MODULE, TOOL, activeTool, noteEdit, undo, redo, t } from "./core.js";
 import { mountUI, syncUI, attachCanvas, focusPalette } from "./ui.js";
-import { onSocket } from "./tools/pen.js";
+import { onSocket, dropRemoteStroke } from "./tools/pen.js";
 import { refreshSelection, deleteSelected, selectedDrawings } from "./tools/select.js";
-import { registerLayerHooks, mountLayersPanel } from "./layers.js";
+import { registerLayerHooks, registerDrawingsLayer, mountLayersPanel } from "./layers.js";
 import { onRefreshDrawing, onCanvasPan, registerDrawingClass } from "./render.js";
 import { openBakeDialog } from "./bake.js";
 import { mountBoard, scheduleRender } from "./board.js";
@@ -45,6 +45,7 @@ Hooks.once("init", () => {
 
   registerDrawingClass();
   registerLayerHooks();
+  registerDrawingsLayer();
 
   const priorityPrecedence = CONST.KEYBINDING_PRECEDENCE.PRIORITY;
   // Always consumed while a Scratchpad tool is active: core's own drawing history also records
@@ -114,12 +115,17 @@ Hooks.on("canvasTearDown", () => {
   scheduleRender();
 });
 
+Hooks.on("userConnected", (user, connected) => {
+  if (!connected) dropRemoteStroke(user.id);
+});
+
 Hooks.on("renderSceneControls", syncUI);
 Hooks.on("refreshDrawing", onRefreshDrawing);
 Hooks.on("canvasPan", onCanvasPan);
 Hooks.on("createDrawing", scheduleRender);
 
-Hooks.on("updateDrawing", () => {
+Hooks.on("updateDrawing", (doc, changes, options, userId) => {
+  noteEdit(doc, changes, userId);
   refreshSelection();
   scheduleRender();
 });

@@ -1,5 +1,5 @@
 // Shared constants, state, and document/graphics helpers used across all Scratchpad tools.
-import { bounds, dashSegments, distanceToPolyline, getDashPattern, pointInPolygon, resample, rotateAbout } from "./geometry.js";
+import { bounds, dashSegments, distanceToPolyline, getDashPattern, pointInPolygon, resample, rotateAbout, pathLength, MAX_GENERATED_POINTS } from "./geometry.js";
 import { brushTexture } from "./textures.js";
 import { layerBlocksEdit } from "./layers.js";
 
@@ -139,7 +139,7 @@ export function hitsLine(doc, point, reach, line = docLine(doc)) {
 }
 
 
-const BRUSH_CAPS = { round: ["round", "round"], square: ["square", "miter"], flat: ["butt", "bevel"] };
+const BRUSH_CAPS = { round: ["round", "round"], square: ["square", "miter"] };
 const SHADOW_COLOR = "#000000";
 const SHADOW_ALPHA = 0.35;
 
@@ -177,7 +177,8 @@ function strokePath(g, style, points, closed) {
     g.lineStyle(0);
     if (texture) g.beginTextureFill({ texture, color: 0xffffff, alpha });
     else g.beginFill(pixiColor(style.color), alpha);
-    const step = Math.max(1, style.width * 0.2);
+    // One stamp budget for the whole stroke: each dash would otherwise get its own from resample.
+    const step = Math.max(1, style.width * 0.2, pathLength(points) / MAX_GENERATED_POINTS);
     for (const seg of segments) {
       for (const [x, y, s] of resample(seg, step, pressure)) stamp(g, style.brush, x, y, (style.width / 2) * Math.max(0.1, s));
     }
@@ -185,7 +186,7 @@ function strokePath(g, style, points, closed) {
     return;
   }
 
-  const [cap, join] = BRUSH_CAPS[style.brush] ?? BRUSH_CAPS.round;
+  const [cap, join] = Object.hasOwn(BRUSH_CAPS, style.brush) ? BRUSH_CAPS[style.brush] : BRUSH_CAPS.round;
   // PIXI's default miter limit (10) turns sharp corners of a square tip into long spikes.
   const setWidth = width => g.lineStyle({ width, color: pixiColor(style.color), alpha, cap, join, miterLimit: 2 });
 
@@ -225,11 +226,58 @@ export function softness(hardness, width) {
 
 const undoStack = [];
 const redoStack = [];
+const historyGeneration = new Map();
 let historyQueue = Promise.resolve();
+
+// Saves whose undo step is not recorded yet. Undo and redo wait for them: otherwise a quick Ctrl+Z
+// takes back the action before the one the user just made.
+const pendingSaves = new Set();
+export function trackSave(work) {
+  const save = Promise.resolve(work);
+  pendingSaves.add(save);
+  save.catch(err => console.error(err)).finally(() => pendingSaves.delete(save));
+  return work;
+}
+
+// When another user last edited each drawing, counted in edits. Undoing a creation or an erase deletes
+// drawings, which must not take someone else's work with it. One's own edits don't count.
+const othersEdits = new Map();
+let editCount = 0;
+export function noteEdit(doc, changes, userId) {
+  if (userId === game.user.id) return;
+  // A GM reordering or deleting layers rewrites these on every drawing.
+  const { _id, sort, flags, ...rest } = changes;
+  const own = Object.keys(flags?.[MODULE] ?? {}).some(key => key !== "layer");
+  if (own || Object.keys(rest).length) othersEdits.set(doc.id, ++editCount);
+}
+
+// The current values of what `change` sets, down to the sub-keys it names (`flags.scratchpad`, `shape`).
+function currentValues(doc, change) {
+  const values = {};
+  for (const [key, set] of Object.entries(change)) {
+    if (key === "_id") continue;
+    const now = foundry.utils.getProperty(doc._source, key);
+    const nested = set && typeof set === "object" && !Array.isArray(set);
+    values[key] = nested ? Object.fromEntries(Object.keys(set).map(k => [k, now?.[k]])) : now;
+  }
+  return values;
+}
+
+// What each updated drawing looks like right after a step, so undoing it later can tell if someone changed it since.
+function updatedState(scene, updated) {
+  const state = new Map();
+  for (const change of updated) {
+    const doc = scene?.drawings.get(change._id);
+    if (doc) state.set(change._id, JSON.stringify(currentValues(doc, change)));
+  }
+  return state;
+}
 
 // `tiles` ({ created, deleted }) and `background` ({ level, src }) are only used by bakes.
 export function pushUndo({ scene, created = [], deleted = [], updated = [], tiles, background }) {
-  undoStack.push({ scene, created, deleted, updated, tiles, background });
+  historyGeneration.set(scene, (historyGeneration.get(scene) ?? 0) + 1);
+  const after = updatedState(game.scenes.get(scene), updated);
+  undoStack.push({ scene, created, deleted, updated, after, editCount, tiles, background });
   if (undoStack.length > UNDO_LIMIT) undoStack.shift();
   // A new action only invalidates redo on its own scene.
   for (let i = redoStack.length - 1; i >= 0; i--) if (redoStack[i].scene === scene) redoStack.splice(i, 1);
@@ -246,15 +294,16 @@ async function applyDocs(scene, type, { created = [], deleted = [], updated = []
     const doc = collection.get(change._id);
     if (!doc) continue;
     toUpdate.push(change);
-    const prev = { _id: doc.id };
-    for (const key of Object.keys(change)) {
-      if (key !== "_id") prev[key] = foundry.utils.getProperty(doc._source, key);
-    }
-    prevUpdates.push(prev);
+    prevUpdates.push(foundry.utils.deepClone({ _id: doc.id, ...currentValues(doc, change) }));
   }
 
+  // Restore before removing: if a later request fails, both versions remain instead of neither.
+  if (toRestore.length) {
+    // A preCreate hook can veto a document without rejecting the request.
+    const restored = await scene.createEmbeddedDocuments(type, toRestore, { keepId: true, scratchpadRestore: true });
+    if (restored.length < toRestore.length) throw new Error(`Scratchpad: ${type} restore was refused`);
+  }
   if (createdDocs.length) await scene.deleteEmbeddedDocuments(type, createdDocs.map(d => d._id));
-  if (toRestore.length) await scene.createEmbeddedDocuments(type, toRestore, { keepId: true });
   if (toUpdate.length) await scene.updateEmbeddedDocuments(type, toUpdate);
   return { created: toRestore.map(d => d._id), deleted: createdDocs, updated: prevUpdates };
 }
@@ -262,49 +311,86 @@ async function applyDocs(scene, type, { created = [], deleted = [], updated = []
 // v14 keeps the background on a Level, v13 on the Scene.
 async function swapBackground(scene, { level, src }) {
   const doc = level ? scene.levels?.get(level) : scene;
-  if (!doc) return undefined;
+  if (!doc) throw new Error("Scratchpad: background target is gone");
   const prev = doc.background.src ?? null;
   await doc.update({ "background.src": src || null });
+  if ((doc.background.src ?? null) !== (src || null)) throw new Error("Scratchpad: background update was not applied");
   return { level, src: prev };
 }
 
-async function applyHistory(op, reverseStack) {
+async function applyHistory(op, reverseStack, generation) {
   const scene = game.scenes.get(op.scene);
   if (!scene) return;
+  if (op.created.some(id => othersEdits.get(id) > op.editCount)) {
+    throw new Error("Scratchpad: someone else edited a drawing this step would delete");
+  }
+  // Leave alone drawings whose same properties were changed since, usually by another user.
+  const updated = op.updated.filter(change => {
+    const doc = scene.drawings.get(change._id);
+    return !doc || !op.after.has(doc.id) || op.after.get(doc.id) === JSON.stringify(currentValues(doc, change));
+  });
+  if (op.updated.length && !updated.length && !op.created.length && !op.deleted.length) {
+    throw new Error("Scratchpad: the drawings in this step were changed since");
+  }
+  op = { ...op, updated };
 
+  // The server only checks ownership, so undo must honour Scratchpad's locks itself (the catch in
+  // enqueue reports it). Bakes are GM-only and take locked drawings by design.
+  const locked = id => {
+    const doc = scene.drawings.get(id);
+    return doc && (doc.locked || layerBlocksEdit(doc));
+  };
+  // Restored snapshots are checked against the layer they would come back on.
+  const lockedSnapshot = snap => snap.locked ||
+    layerBlocksEdit({ parent: scene, getFlag: (scope, key) => snap.flags?.[scope]?.[key] });
+  if (!op.background && ([...op.created, ...op.updated.map(u => u._id)].some(locked) || op.deleted.some(lockedSnapshot))) {
+    throw new Error("Scratchpad: a drawing in this step is locked");
+  }
+
+  // Bake redo only removes documents: put the baked image back first so a failed swap removes nothing.
+  const backgroundFirst = op.background && !op.deleted.length && !op.tiles?.deleted?.length;
+  const background = backgroundFirst ? await swapBackground(scene, op.background) : undefined;
   const reverse = { scene: op.scene, ...(await applyDocs(scene, "Drawing", op)) };
   if (op.tiles) reverse.tiles = await applyDocs(scene, "Tile", op.tiles);
-  if (op.background) reverse.background = await swapBackground(scene, op.background);
+  if (op.background) reverse.background = backgroundFirst ? background : await swapBackground(scene, op.background);
 
+  reverse.after = updatedState(scene, reverse.updated);
+  reverse.editCount = editCount;
+
+  // A new action may invalidate this undo's redo branch while its document requests are pending.
+  if (reverseStack === redoStack && historyGeneration.get(op.scene) !== generation) return;
   reverseStack.push(reverse);
   if (reverseStack.length > UNDO_LIMIT) reverseStack.shift();
 }
 
-// A failed step (e.g. the drawing was locked meanwhile) must not reject the queue, or every later undo is skipped.
+// A failed step (e.g. the drawing was locked or deleted meanwhile) must not reject the queue, or every later undo is skipped.
 // The step is dropped, not retried: put back, one that keeps failing would block everything beneath it.
 const enqueue = (op, reverseStack) => {
-  historyQueue = historyQueue.then(() => applyHistory(op, reverseStack)).catch(err => {
+  const generation = historyGeneration.get(op.scene);
+  historyQueue = historyQueue.then(() => applyHistory(op, reverseStack, generation)).catch(err => {
     console.error(err);
     ui.notifications.warn(t("UndoFailed"));
   });
 };
 
 // Undo and redo act on the viewed scene only, never on a scene the user can't see.
-function takeForScene(stack) {
-  const i = stack.findLastIndex(op => op.scene === canvas.scene?.id);
+function takeForScene(stack, sceneId) {
+  const i = stack.findLastIndex(op => op.scene === sceneId);
   return i < 0 ? null : stack.splice(i, 1)[0];
 }
 
-export function undo() {
-  const op = takeForScene(undoStack);
-  if (!op) return false;
-  enqueue(op, redoStack);
+function step(stack, reverseStack) {
+  const sceneId = canvas.scene?.id; // as pressed: the view may change while a save is pending
+  const run = () => {
+    const op = takeForScene(stack, sceneId);
+    if (!op) return false;
+    enqueue(op, reverseStack);
+    return true;
+  };
+  if (!pendingSaves.size) return run();
+  Promise.allSettled(pendingSaves).then(run);
   return true;
 }
 
-export function redo() {
-  const op = takeForScene(redoStack);
-  if (!op) return false;
-  enqueue(op, undoStack);
-  return true;
-}
+export const undo = () => step(undoStack, redoStack);
+export const redo = () => step(redoStack, undoStack);

@@ -1,5 +1,5 @@
 // Input overlay above the Foundry canvas (below Foundry's HUD/UI) plus the top tool palette.
-import { MODULE, TOOL, view, activeTool, setting, penColor, toCanvas, t } from "./core.js";
+import { MODULE, TOOL, view, activeTool, setting, penColor, toCanvas, trackSave, t } from "./core.js";
 import pen, { resetRemote } from "./tools/pen.js";
 import shape, { cancelPolygon } from "./tools/shape.js";
 import text, { closeEditor, updateActiveEditor } from "./tools/text.js";
@@ -182,7 +182,7 @@ function mountPalette() {
 
   const applyColor = (c, editorFocus = false) => {
     setColorUI(c);
-    if (restyling()) return restyle({ color: c });
+    if (restyling()) return trackSave(restyle({ color: c }));
     game.settings.set(MODULE, "color", c);
     if (activeTool() === TOOL.TEXT) updateActiveEditor({ color: c }, { focus: editorFocus });
   };
@@ -231,7 +231,7 @@ function mountPalette() {
     if (name === "color") return applyColor(value);
 
     const parsed = type === "range" ? Number(value) : value;
-    if ((name === "dash" || name === "width") && restyling()) return restyle({ [name]: parsed });
+    if ((name === "dash" || name === "width") && restyling()) return trackSave(restyle({ [name]: parsed }));
     game.settings.set(MODULE, name, parsed);
     if (name === "fill") showFillColor();
 
@@ -280,6 +280,9 @@ export function syncUI() {
 }
 
 export function attachCanvas() {
+  // Before resetRemote, which forgets the pen's stroke: cancelling it first lets peers drop its live preview.
+  gesture?.cancel?.(); // a drag still in flight belongs to the old canvas
+  gesture = null;
   resetRemote();
   // ControlsLayer's teardown leaves foreign children alone, so the previous pair must be removed here.
   for (const old of [view.preview, view.remoteLayer]) if (old && !old.destroyed) old.destroy({ children: true });
@@ -288,8 +291,6 @@ export function attachCanvas() {
   cancelPolygon();
   clearSelection();
   closeEditor();
-  gesture?.cancel?.(); // a drag still in flight belongs to the old canvas
-  gesture = null;
   activePointerId = null;
   touches.clear();
   pinch = null;
@@ -396,5 +397,5 @@ function finishGesture(e) {
   gesture = null; // clear first: releasing capture fires lostpointercapture -> onUp
   activePointerId = null;
   if (overlay.hasPointerCapture?.(id)) overlay.releasePointerCapture(id);
-  g.up(e);
+  trackSave(g.up(e));
 }

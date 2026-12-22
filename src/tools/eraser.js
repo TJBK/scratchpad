@@ -1,6 +1,7 @@
 // Partial eraser tool that slices circular paths out of existing polyline drawings rather than deleting whole strokes.
 import { MODULE, view, setting, canEdit, isPolygon, shapeFor, docLine, docBounds, hitsLine, inBounds, unrotate, pushUndo } from "../core.js";
-import { bounds, erasePath, nearestValues, shiftMarks, simplify } from "../geometry.js";
+import { bounds, erasePath, fitMarks, inkErased, nearestValues, shiftMarks, simplify } from "../geometry.js";
+import { layerIdOf } from "../layers.js";
 
 const ERASER_COLOR = 0xff5555;
 const MIN_FRAGMENT_SIZE = 0.1;
@@ -95,11 +96,16 @@ export default {
       const pad = doc.strokeWidth * 1.5 + 8; // stroke half-width plus drop shadow offset
       const ownBox = { minX: -pad, minY: -pad, maxX: doc.shape.width + pad, maxY: doc.shape.height + pad };
       const mark = { r: Math.round(radius * 10) / 10, p: markPath.flatMap(([x, y]) => [x - doc.x, y - doc.y]) };
-      const marks = [...(doc.getFlag(MODULE, "erase") ?? []), ...shiftMarks([mark], 0, 0, ownBox)];
+      const marks = fitMarks([...(doc.getFlag(MODULE, "erase") ?? []), ...shiftMarks([mark], 0, 0, ownBox)], doc.shape);
       const cutRadius = radius - doc.strokeWidth / 2;
       const pieces = cutRadius > 0 && !doc.fillType ? erasePath([line], path, cutRadius) : [line];
 
       if (pieces.length === 1 && pieces[0] === line) {
+        // Rubbed out completely: don't leave an invisible drawing behind.
+        if (nothingLeft(doc, docLine(doc, 0, 0), marks)) {
+          deleted.push(doc.toObject());
+          continue;
+        }
         updates.push({ _id: doc.id, [MARKS_KEY]: marks });
         prevUpdates.push({ _id: doc.id, [MARKS_KEY]: doc.getFlag(MODULE, "erase") ?? [] });
         continue;
@@ -113,26 +119,41 @@ export default {
         const pieceBox = bounds(piece);
         if (pieceBox.maxX - pieceBox.minX < MIN_FRAGMENT_SIZE && pieceBox.maxY - pieceBox.minY < MIN_FRAGMENT_SIZE) continue;
         const local = { minX: -pad, minY: -pad, maxX: pieceBox.maxX - pieceBox.minX + pad, maxY: pieceBox.maxY - pieceBox.minY + pad };
+        const shape = shapeFor(piece, pieceBox);
+        const erase = shiftMarks(marks, doc.x - pieceBox.minX, doc.y - pieceBox.minY, local);
+        if (nothingLeft(doc, piece.map(([x, y]) => [x - pieceBox.minX, y - pieceBox.minY]), erase)) continue;
         const own = {
-          erase: shiftMarks(marks, doc.x - pieceBox.minX, doc.y - pieceBox.minY, local),
+          layer: layerIdOf(doc), // without it, pieces of a drawing that never had a layer land on the active one
+          erase: fitMarks(erase, shape),
           ...(pressure && { pressure: nearestValues(line, pressure, piece) })
         };
         const flags = foundry.utils.mergeObject(base.flags, { [MODULE]: own }, { inplace: false });
-        created.push({ ...base, flags, x: pieceBox.minX, y: pieceBox.minY, shape: { ...base.shape, ...shapeFor(piece, pieceBox) } });
+        created.push({ ...base, flags, x: pieceBox.minX, y: pieceBox.minY, shape: { ...base.shape, ...shape } });
       }
     }
 
     if (!deleted.length && !updates.length) return;
     const createdDocs = created.length ? await scene.createEmbeddedDocuments("Drawing", created) : [];
     try {
+      // A preCreate hook can veto pieces without rejecting the request.
+      if (createdDocs.length < created.length) throw new Error("Scratchpad: erased pieces were refused");
       if (deleted.length) await scene.deleteEmbeddedDocuments("Drawing", deleted.map(d => d._id));
     } catch (err) {
-      // Someone else removed an original first: take the new pieces back out instead of leaving duplicates.
+      // Pieces were refused, or someone else removed an original first: take the new pieces back out instead of leaving duplicates.
       if (createdDocs.length) await scene.deleteEmbeddedDocuments("Drawing", createdDocs.map(d => d.id));
       throw err;
     }
-    if (updates.length) await scene.updateEmbeddedDocuments("Drawing", updates);
-    pushUndo({ scene: scene.id, created: createdDocs.map(d => d.id), deleted, updated: prevUpdates });
+    // The pieces are already saved: keep them undoable even if the erase-mark update fails.
+    let updated = [];
+    try {
+      if (updates.length) await scene.updateEmbeddedDocuments("Drawing", updates);
+      updated = prevUpdates;
+    } finally {
+      // An empty step would still clear redo, so only record one if something changed.
+      if (createdDocs.length || deleted.length || updated.length) {
+        pushUndo({ scene: scene.id, created: createdDocs.map(d => d.id), deleted, updated });
+      }
+    }
   }
 };
 
@@ -152,6 +173,16 @@ function drawCursor([x, y]) {
 
 function drawStamp([x, y], radius) {
   view.preview.beginFill(ERASER_COLOR, 0.15).drawCircle(x, y, radius).endFill();
+}
+
+// `line` and `marks` are relative to the same origin. Filled shapes always count as having ink left.
+function nothingLeft(doc, line, marks) {
+  if (doc.fillType) return false;
+  const { brush, hardness, shadow } = doc.flags[MODULE] ?? {};
+  // Square corners and soft edges reach further out than half the width.
+  const reach = brush === "square" || hardness < 100 ? doc.strokeWidth : doc.strokeWidth / 2;
+  const o = Math.max(8, doc.strokeWidth); // shadow offset, as in drawLine
+  return inkErased(line, reach, marks) && (!shadow || inkErased(line.map(([x, y]) => [x + o, y + o]), reach, marks));
 }
 
 function isErasable(doc) {
