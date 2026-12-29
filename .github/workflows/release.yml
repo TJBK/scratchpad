@@ -2,7 +2,8 @@ name: Release
 
 # main -> versioned release (vX.Y.Z, marked latest). The patch number bumps automatically
 #         past the latest release; raise module.json's version by hand for a minor or major bump.
-# dev  -> rolling "dev-build" prerelease, replaced on every push. Its version is the next
+# dev  -> rolling "dev-build" prerelease. Assets are replaced on every push, without moving
+#         the tag, so local clones do not get tag update conflicts. Its version is the next
 #         release version with -dev.<run number>, so it sorts above the latest stable release.
 on:
   push:
@@ -78,9 +79,16 @@ jobs:
           TAG: ${{ steps.info.outputs.tag }}
         run: |
           if [ "$TAG" = "dev-build" ]; then
-            gh release delete dev-build --cleanup-tag --yes 2>/dev/null || true
-            gh release create dev-build module.json module.zip --target "$GITHUB_SHA" \
-              --prerelease --latest=false --title "Dev build ${{ steps.info.outputs.version }}" --notes "Latest dev branch build."
+            if gh release view dev-build >/dev/null 2>&1; then
+              gh release upload dev-build module.json module.zip --clobber
+              gh release edit dev-build \
+                --prerelease --latest=false \
+                --title "Dev build ${{ steps.info.outputs.version }}" \
+                --notes "Latest dev branch build."
+            else
+              gh release create dev-build module.json module.zip --target "$GITHUB_SHA" \
+                --prerelease --latest=false --title "Dev build ${{ steps.info.outputs.version }}" --notes "Latest dev branch build."
+            fi
           else
             gh release create "$TAG" module.json module.zip --target "$GITHUB_SHA" \
               --latest --title "$TAG" --generate-notes
