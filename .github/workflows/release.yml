@@ -2,7 +2,8 @@ name: Release
 
 # main -> versioned release (vX.Y.Z, marked latest). The patch number bumps automatically
 #         past the latest release; raise module.json's version by hand for a minor or major bump.
-# dev  -> rolling "dev" prerelease, replaced on every push
+# dev  -> rolling "dev-build" prerelease, replaced on every push. Its version is the next
+#         release version with -dev.<run number>, so it sorts above the latest stable release.
 on:
   push:
     branches: [main, dev]
@@ -38,20 +39,23 @@ jobs:
         run: |
           VERSION=$(jq -r .version module.json)
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases"
+          LATEST=$(gh release list --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
+            | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -V | tail -n 1)
+          # module.json not ahead of the latest release: next patch after that release.
+          NEXT="$VERSION"
+          if [ -n "$LATEST" ] && [ "$(printf '%s\n' "$VERSION" "$LATEST" | sort -V | tail -n 1)" = "$LATEST" ]; then
+            IFS=. read -r MAJOR MINOR PATCH <<< "$LATEST"
+            NEXT="$MAJOR.$MINOR.$((PATCH + 1))"
+          fi
           if [ "$GITHUB_REF_NAME" = "main" ]; then
-            LATEST=$(gh release list --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
-              | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -V | tail -n 1)
-            # module.json not ahead of the latest release: next patch after that release.
-            if [ -n "$LATEST" ] && [ "$(printf '%s\n' "$VERSION" "$LATEST" | sort -V | tail -n 1)" = "$LATEST" ]; then
-              IFS=. read -r MAJOR MINOR PATCH <<< "$LATEST"
-              VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
-            fi
+            VERSION="$NEXT"
             TAG="v$VERSION"
             MANIFEST="$BASE/latest/download/module.json"
           else
-            TAG="dev"
-            VERSION="$VERSION-dev.$GITHUB_RUN_NUMBER"
-            MANIFEST="$BASE/download/dev/module.json"
+            TAG="dev-build"
+            # Prerelease of the next release, so it sorts above the latest stable release.
+            VERSION="$NEXT-dev.$GITHUB_RUN_NUMBER"
+            MANIFEST="$BASE/download/dev-build/module.json"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -73,9 +77,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.info.outputs.tag }}
         run: |
-          if [ "$TAG" = "dev" ]; then
-            gh release delete dev --cleanup-tag --yes 2>/dev/null || true
-            gh release create dev module.json module.zip --target "$GITHUB_SHA" \
+          if [ "$TAG" = "dev-build" ]; then
+            gh release delete dev-build --cleanup-tag --yes 2>/dev/null || true
+            gh release create dev-build module.json module.zip --target "$GITHUB_SHA" \
               --prerelease --latest=false --title "Dev build ${{ steps.info.outputs.version }}" --notes "Latest dev branch build."
           else
             gh release create "$TAG" module.json module.zip --target "$GITHUB_SHA" \

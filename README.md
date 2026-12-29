@@ -31,7 +31,7 @@ https://github.com/TJBK/scratchpad/releases/latest/download/module.json
 For the latest dev build, use this instead:
 
 ```
-https://github.com/TJBK/scratchpad/releases/download/dev/module.json
+https://github.com/TJBK/scratchpad/releases/download/dev-build/module.json
 ```
 
 ## Contributing

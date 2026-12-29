@@ -4,16 +4,30 @@ Thanks for helping out. Scratchpad is a small project I run for my own group, so
 
 ## Branches
 
-- **`dev`** is where work happens. Branch off `dev` and open your pull request into `dev`.
-- **`main`** is releases only. Don't open pull requests into `main` and don't push to it. I merge `dev` into `main` when it's ready to ship.
+- **`dev`** is where work happens. Branch off `dev` and open your pull request into `dev`. `dev` is protected, so changes arrive by pull request.
+- **`main`** is releases only. Don't open pull requests into `main` and don't push to it. When `dev` is ready to ship, I open a pull request from `dev` into `main`.
 
-Every push to `dev` rebuilds the dev prerelease. Every merge into `main` publishes a new release, so `main` should only ever get changes that have been tested on `dev`.
+Merging a pull request deletes its branch automatically.
+
+## Builds and releases
+
+- Every push to `dev` runs the tests and replaces the `dev-build` prerelease.
+- Merging `dev` into `main` runs the tests and publishes the next stable release, tagged `vX.Y.Z`.
+- `main` should only ever get changes that have been tested on `dev`.
 
 ## Versions
 
-You don't need to touch the version number. Each release from `main` takes the latest release and adds one to the patch number (0.3.0 becomes 0.3.1).
+You don't need to touch the version number. Each release from `main` takes the latest stable release and adds one to the patch number (0.3.0 becomes 0.3.1).
 
-For a bigger jump, set `version` in `module.json` higher than the latest release (for example `0.4.0`), and that release uses it.
+For a bigger jump, set `version` in `module.json` higher than the latest stable release (for example `0.4.0`), and that release uses it.
+
+## Releasing
+
+1. Check the tests pass on `dev`.
+2. Test the changes in Foundry v13 and v14.
+3. Open a pull request from `dev` into `main`.
+4. Merge the pull request. The Release workflow publishes the new version.
+5. Check the new release on GitHub.
 
 ## Before you open a pull request
 
